@@ -9,7 +9,8 @@ use axum::{
 use gateway_core::{
     discover_local_providers, AuthSettings, ChannelConfig, ChannelSnapshot, ChannelTestResult,
     CliIntegrationStatus, CliTakeoverManager, CliTool, ClientProfileStatus, CloudSessionStatus,
-    DiscoveredLocalProvider, ForkDiffExport, ForkDiffResult, GatewayConfig, GatewayEngine,
+    DiscoveredLocalProvider, EditReplayRequest, EvalExportResult, ForkDiffExport, ForkDiffResult,
+    GatewayConfig, GatewayEngine,
     GatewayError, GatewayResponse, RouteMode, SavingsSummary, SessionSummary, TrafficInspectEntry,
     TrajectoryStep, UpstreamProtocol,
 };
@@ -427,6 +428,36 @@ async fn fork_and_diff_step(
 }
 
 #[tauri::command]
+async fn edit_and_replay_step(
+    state: TauriState<'_, DesktopState>,
+    step_id: String,
+    edit: EditReplayRequest,
+) -> Result<ForkDiffResult, String> {
+    state
+        .engine
+        .edit_and_replay_step(&step_id, edit)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_eval_jsonl(
+    state: TauriState<'_, DesktopState>,
+    session_id: Option<String>,
+    limit: Option<usize>,
+    redact_secrets: Option<bool>,
+) -> Result<EvalExportResult, String> {
+    state
+        .engine
+        .export_eval_jsonl(
+            session_id.as_deref(),
+            limit.unwrap_or(200),
+            redact_secrets.unwrap_or(true),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn export_fork_diff_markdown(
     state: TauriState<'_, DesktopState>,
     original_step_id: String,
@@ -840,6 +871,8 @@ pub fn run() {
             list_sessions,
             get_session_steps,
             fork_and_diff_step,
+            edit_and_replay_step,
+            export_eval_jsonl,
             export_fork_diff_markdown,
         ])
         .build(tauri::generate_context!())

@@ -9,8 +9,8 @@ use axum::{
 };
 use gateway_core::{
     discover_local_providers, AuthSettings, ChannelConfig, CliTakeoverManager,
-    DiscoveredLocalProvider, GatewayConfig, GatewayEngine, GatewayError, GatewayResponse,
-    RouteMode, UpstreamProtocol,
+    DiscoveredLocalProvider, EditReplayRequest, GatewayConfig, GatewayEngine, GatewayError,
+    GatewayResponse, RouteMode, UpstreamProtocol,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -34,6 +34,20 @@ struct SetRouteModeRequest {
 #[derive(Deserialize)]
 struct ForkRequest {
     target_model: String,
+}
+
+#[derive(Deserialize)]
+struct ExportEvalQuery {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default = "default_eval_limit")]
+    limit: usize,
+    #[serde(default = "default_true")]
+    redact: bool,
+}
+
+fn default_eval_limit() -> usize {
+    200
 }
 
 #[derive(Deserialize)]
@@ -226,8 +240,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/status", get(api_status))
         .route("/api/route-mode", post(set_route_mode))
         .route("/api/sessions", get(list_sessions))
+        .route("/api/sessions/export-eval", get(export_eval_jsonl))
         .route("/api/sessions/:session_id/steps", get(get_session_steps))
         .route("/api/steps/:step_id/fork", post(fork_step))
+        .route("/api/steps/:step_id/replay", post(replay_step))
         .route("/api/steps/export-diff", post(export_diff))
         .route("/api/middleware", get(list_middleware))
         .route("/api/mcp/call", post(call_mcp_tool))
@@ -273,7 +289,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         bind_addr = %bind_addr,
         db = %db_path,
         web_dist = ?web_dist,
-        "LoomGate local daemon listening (v1.1.0)"
+        "LoomGate local daemon listening (v1.2.0)"
     );
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -284,7 +300,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "kernel": "gateway-core",
         "bind_addr": state.bind_addr,
         "route_mode": match state.engine.active_route_mode() {
@@ -557,6 +573,38 @@ async fn fork_step(
         Ok(diff) => Json(diff).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn replay_step(
+    State(state): State<AppState>,
+    Path(step_id): Path<String>,
+    Json(req): Json<EditReplayRequest>,
+) -> impl IntoResponse {
+    match state.engine.edit_and_replay_step(&step_id, req).await {
+        Ok(diff) => Json(diff).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn export_eval_jsonl(
+    State(state): State<AppState>,
+    Query(q): Query<ExportEvalQuery>,
+) -> impl IntoResponse {
+    match state
+        .engine
+        .export_eval_jsonl(q.session_id.as_deref(), q.limit, q.redact)
+    {
+        Ok(exported) => Json(exported).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),

@@ -10,11 +10,12 @@ const execFileAsync = promisify(execFile);
 
 test("LoomGateClient interacts with health, channels, 3 protocols, fork & cloud endpoints", async () => {
   const seen = [];
+  const seenSessions = new Set();
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      seen.push({ method: req.method, url: req.url, auth: req.headers["authorization"] });
+      seen.push({ method: req.method, url: req.url, auth: req.headers["authorization"], body: raw });
       res.setHeader("Content-Type", "application/json");
       if (req.url === "/healthz") {
         res.end(JSON.stringify({ status: "ok", route_mode: "lock" }));
@@ -74,6 +75,53 @@ test("LoomGateClient interacts with health, channels, 3 protocols, fork & cloud 
         );
       } else if (req.url === "/api/inspector" && req.method === "DELETE") {
         res.end(JSON.stringify({ ok: true }));
+      } else if (req.url === "/api/steps/s1/replay" && req.method === "POST") {
+        const parsed = raw ? JSON.parse(raw) : {};
+        res.end(
+          JSON.stringify({
+            original: { step_id: "s1", session_id: "sess-1", parent_step_id: null, turn_index: 0, channel_id: "anthropic-primary", actual_model: "claude-sonnet-4-20250514", route_mode: "lock", sticky_hit: false, ttft_ms: 20, input_tokens: 100, cache_read_tokens: 0, output_tokens: 15, status: "completed", response_text: "orig" },
+            forked: { step_id: "s2", session_id: "sess-1", parent_step_id: "s1", turn_index: 0, channel_id: "openai-primary", actual_model: parsed.target_model || "gpt-4o", route_mode: "lock", sticky_hit: false, ttft_ms: 15, input_tokens: 110, cache_read_tokens: 0, output_tokens: 18, status: "completed", response_text: "replayed" },
+            ttft_delta_ms: -5,
+            output_tokens_delta: 3,
+            cache_hit_ratio_delta: 0,
+          })
+        );
+      } else if (req.url.startsWith("/api/sessions/export-eval") && req.method === "GET") {
+        const urlObj = new URL(req.url, "http://127.0.0.1");
+        const redact = urlObj.searchParams.get("redact") !== "false";
+        const line = JSON.stringify({
+          id: "s1",
+          model: "gpt-4o",
+          request: { prompt: redact ? "[REDACTED_SECRET]" : "sk-raw-secret" },
+          response: { text: "ok" },
+        });
+        res.end(
+          JSON.stringify({
+            count: 1,
+            redacted: redact,
+            redactions_applied: redact ? 1 : 0,
+            jsonl: line,
+          })
+        );
+      } else if (req.url === "/v1/messages" && req.method === "POST") {
+        const sid = req.headers["x-session-id"] || "";
+        const hit = Boolean(sid && seenSessions.has(sid));
+        if (sid) seenSessions.add(sid);
+        res.setHeader("X-Gateway-Sticky-Hit", hit ? "true" : "false");
+        res.end(
+          JSON.stringify({
+            id: "msg_bench_1",
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-4-20250514",
+            content: [{ type: "text", text: "ok" }],
+            usage: {
+              input_tokens: hit ? 100 : 1000,
+              cache_read_input_tokens: hit ? 900 : 0,
+              output_tokens: 20,
+            },
+          })
+        );
       } else {
         res.statusCode = 404;
         res.end(JSON.stringify({ error: "not found" }));
@@ -140,6 +188,54 @@ test("LoomGateClient interacts with health, channels, 3 protocols, fork & cloud 
     assert.equal(cliEntries.length, 1);
     assert.equal(cliEntries[0].request_id, "req_insp_1");
     assert.ok(seen.some((s) => s.method === "GET" && s.url === "/api/inspector?limit=5"));
+
+    const replayRes = await client.editAndReplayStep("s1", {
+      target_model: "gpt-4o",
+      override_system: "Strict reviewer",
+      override_last_user: "EDITED_PROMPT",
+    });
+    assert.equal(replayRes.forked.parent_step_id, "s1");
+    assert.equal(replayRes.forked.actual_model, "gpt-4o");
+    const replayReq = seen.find((s) => s.method === "POST" && s.url === "/api/steps/s1/replay");
+    assert.ok(replayReq);
+    assert.equal(JSON.parse(replayReq.body).override_last_user, "EDITED_PROMPT");
+
+    const evalExp = await client.exportEvalJsonl({ sessionId: "sess-1", limit: 25, redact: true });
+    assert.equal(evalExp.count, 1);
+    assert.equal(evalExp.redacted, true);
+    assert.ok(evalExp.jsonl.includes("[REDACTED_SECRET]"));
+    assert.ok(seen.some((s) => s.method === "GET" && s.url === "/api/sessions/export-eval?session_id=sess-1&limit=25&redact=true"));
+
+    const benchReport = await client.runCacheBenchmark({
+      model: "claude-sonnet-4-20250514",
+      turns: 4,
+      protocol: "anthropic",
+    });
+    assert.equal(benchReport.turns, 4);
+    assert.equal(benchReport.control.sticky_hits, 0);
+    assert.equal(benchReport.control.cache_read_tokens, 0);
+    assert.equal(benchReport.treatment.sticky_hits, 3);
+    assert.ok(benchReport.treatment.cache_read_tokens > benchReport.control.cache_read_tokens);
+    assert.ok(benchReport.treatment.avg_cache_hit_ratio > benchReport.control.avg_cache_hit_ratio);
+    assert.ok(benchReport.cache_hit_lift_pp > 0);
+
+    const { stdout: evalOut } = await execFileAsync(process.execPath, [cliPath, "eval-export", "sess-1"], {
+      env: { ...process.env, LOOMGATE_URL: `http://127.0.0.1:${port}`, LOOMGATE_TOKEN: "lg_test_token" },
+    });
+    const evalParsed = JSON.parse(evalOut.trim());
+    assert.equal(evalParsed.id, "s1");
+    assert.equal(evalParsed.request.prompt, "[REDACTED_SECRET]");
+
+    const { stdout: benchOut } = await execFileAsync(
+      process.execPath,
+      [cliPath, "bench", "--model", "claude-sonnet-4-20250514", "--turns", "4", "--protocol", "anthropic"],
+      {
+        env: { ...process.env, LOOMGATE_URL: `http://127.0.0.1:${port}`, LOOMGATE_TOKEN: "lg_test_token" },
+      }
+    );
+    const cliBench = JSON.parse(benchOut);
+    assert.equal(cliBench.treatment.sticky_hits, 3);
+    assert.ok(cliBench.treatment.cache_read_tokens > cliBench.control.cache_read_tokens);
 
     assert.equal(seen[0].auth, "Bearer lg_test_token");
   } finally {

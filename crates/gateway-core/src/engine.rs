@@ -14,8 +14,9 @@ use crate::router::{ChannelRuntime, ChannelSnapshot, StickyP2cRouter};
 use crate::signature_cache::SignatureCache;
 use crate::sse_fsm::{CancelPropagatingStream, SseFrameParser, StreamMetrics};
 use crate::trajectory::{
-    new_step_id, now_epoch_ms, render_fork_diff_markdown, ForkDiffExport, ForkDiffResult,
-    SavingsSummary, SessionSummary, TrajectoryError, TrajectoryStep, TrajectoryStore,
+    apply_edit_replay_overrides, new_step_id, now_epoch_ms, render_fork_diff_markdown,
+    EditReplayRequest, EvalExportResult, ForkDiffExport, ForkDiffResult, SavingsSummary,
+    SessionSummary, TrajectoryError, TrajectoryStep, TrajectoryStore,
 };
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -471,6 +472,16 @@ impl GatewayEngine {
         Ok(render_fork_diff_markdown(&original, &forked, redact_secrets))
     }
 
+    pub fn export_eval_jsonl(
+        &self,
+        session_id: Option<&str>,
+        limit: usize,
+        redact_secrets: bool,
+    ) -> Result<EvalExportResult, TrajectoryError> {
+        self.trajectory
+            .export_eval_jsonl(session_id, limit, redact_secrets)
+    }
+
     fn http_client_for_channel(&self, cfg: &ChannelConfig) -> Result<Client, GatewayError> {
         let Some(ref proxy_url) = cfg.proxy_url else {
             return Ok(self.http.clone());
@@ -842,14 +853,28 @@ impl GatewayEngine {
         step_id: &str,
         target_model: String,
     ) -> Result<ForkDiffResult, GatewayError> {
+        self.edit_and_replay_step(
+            step_id,
+            EditReplayRequest {
+                target_model,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// Trajectory Studio 3.0: Edit system/user prompt, prune earlier turns, or override raw JSON
+    /// on any historical step and replay it against any model/channel with full Fork & Diff metrics.
+    pub async fn edit_and_replay_step(
+        &self,
+        step_id: &str,
+        edit: EditReplayRequest,
+    ) -> Result<ForkDiffResult, GatewayError> {
         let original = self.trajectory.get_step(step_id)?;
         let mut req_val: Value = serde_json::from_str(&original.request_json)
             .map_err(|e| GatewayError::Codec(CodecError::Json(e)))?;
 
-        if let Some(obj) = req_val.as_object_mut() {
-            obj.insert("model".into(), json!(target_model));
-            obj.insert("stream".into(), json!(false));
-        }
+        apply_edit_replay_overrides(&mut req_val, &original.protocol, &edit);
 
         let protocol = match original.protocol.as_str() {
             "openai" => UpstreamProtocol::OpenAi,

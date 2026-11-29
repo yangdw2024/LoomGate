@@ -155,6 +155,21 @@ export interface ForkDiffExport {
   markdown: string;
 }
 
+export interface EditReplayRequest {
+  target_model: string;
+  override_system?: string | null;
+  override_last_user?: string | null;
+  trim_messages_before?: number | null;
+  override_request_json?: unknown;
+}
+
+export interface EvalExportResult {
+  count: number;
+  redacted: boolean;
+  redactions_applied: number;
+  jsonl: string;
+}
+
 export interface CloudSessionStatus {
   connected: boolean;
   control_plane_url: string | null;
@@ -563,6 +578,39 @@ export const gatewayClient = {
       forked_step_id: forkedStepId,
       redact_secrets: redactSecrets,
     });
+  },
+
+  async editAndReplayStep(stepId: string, edit: EditReplayRequest): Promise<ForkDiffResult> {
+    if (isTauriRuntime()) {
+      return await invoke<ForkDiffResult>("edit_and_replay_step", { stepId, edit });
+    }
+    return await httpJson<ForkDiffResult>(
+      "POST",
+      `/api/steps/${encodeURIComponent(stepId)}/replay`,
+      edit
+    );
+  },
+
+  async exportEvalJsonl(
+    sessionId: string | null = null,
+    limit = 200,
+    redactSecrets = true
+  ): Promise<EvalExportResult> {
+    if (isTauriRuntime()) {
+      return await invoke<EvalExportResult>("export_eval_jsonl", {
+        sessionId,
+        limit,
+        redactSecrets,
+      });
+    }
+    const params = new URLSearchParams();
+    if (sessionId) params.set("session_id", sessionId);
+    params.set("limit", String(limit));
+    params.set("redact", String(redactSecrets));
+    return await httpJson<EvalExportResult>(
+      "GET",
+      `/api/sessions/export-eval?${params.toString()}`
+    );
   },
 
   async listTrafficInspector(limit = 50): Promise<TrafficInspectEntry[]> {

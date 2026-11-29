@@ -77,6 +77,157 @@ pub struct ForkDiffResult {
     pub cache_hit_ratio_delta: f64,
 }
 
+/// Parameters for Trajectory Studio 3.0 Edit & Replay on any historical step.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EditReplayRequest {
+    pub target_model: String,
+    #[serde(default)]
+    pub override_system: Option<String>,
+    #[serde(default)]
+    pub override_last_user: Option<String>,
+    /// Optional 0-based index: drops earlier history turns before this index to prune bloated context.
+    #[serde(default)]
+    pub trim_messages_before: Option<usize>,
+    /// Optional full JSON payload override (takes precedence over field patches when provided).
+    #[serde(default)]
+    pub override_request_json: Option<serde_json::Value>,
+}
+
+/// Guardrail-redacted JSONL evaluation dataset export.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvalExportResult {
+    pub count: usize,
+    pub redacted: bool,
+    pub redactions_applied: usize,
+    pub jsonl: String,
+}
+
+/// Applies Edit & Replay overrides across Anthropic, OpenAI Chat, OpenAI Responses, and Gemini payloads.
+pub fn apply_edit_replay_overrides(
+    req_val: &mut serde_json::Value,
+    protocol: &str,
+    edit: &EditReplayRequest,
+) {
+    if let Some(ref full_override) = edit.override_request_json {
+        *req_val = full_override.clone();
+    }
+
+    let Some(obj) = req_val.as_object_mut() else {
+        return;
+    };
+
+    if !edit.target_model.trim().is_empty() {
+        obj.insert("model".into(), serde_json::json!(edit.target_model.trim()));
+    }
+    obj.insert("stream".into(), serde_json::json!(false));
+
+    if let Some(ref sys) = edit.override_system {
+        let trimmed = sys.trim();
+        if !trimmed.is_empty() {
+            match protocol {
+                "anthropic" => {
+                    obj.insert("system".into(), serde_json::json!(trimmed));
+                }
+                "openai_responses" => {
+                    obj.insert("instructions".into(), serde_json::json!(trimmed));
+                }
+                "gemini" => {
+                    obj.insert(
+                        "systemInstruction".into(),
+                        serde_json::json!({ "parts": [{ "text": trimmed }] }),
+                    );
+                }
+                _ => {
+                    let msgs = obj
+                        .entry("messages")
+                        .or_insert_with(|| serde_json::json!([]));
+                    if let Some(arr) = msgs.as_array_mut() {
+                        if let Some(first) = arr.first_mut().filter(|m| {
+                            m.get("role").and_then(|r| r.as_str()) == Some("system")
+                        }) {
+                            if let Some(m_obj) = first.as_object_mut() {
+                                m_obj.insert("content".into(), serde_json::json!(trimmed));
+                            }
+                        } else {
+                            arr.insert(0, serde_json::json!({ "role": "system", "content": trimmed }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(trim_idx) = edit.trim_messages_before {
+        if trim_idx > 0 {
+            let list_key = match protocol {
+                "gemini" => "contents",
+                "openai_responses" => "input",
+                _ => "messages",
+            };
+            if let Some(arr) = obj.get_mut(list_key).and_then(|v| v.as_array_mut()) {
+                if trim_idx < arr.len() {
+                    arr.drain(0..trim_idx);
+                }
+            }
+        }
+    }
+
+    if let Some(ref user_text) = edit.override_last_user {
+        let trimmed = user_text.trim();
+        if !trimmed.is_empty() {
+            match protocol {
+                "gemini" => {
+                    if let Some(arr) = obj.get_mut("contents").and_then(|v| v.as_array_mut()) {
+                        if let Some(last_u) = arr
+                            .iter_mut()
+                            .rev()
+                            .find(|m| m.get("role").and_then(|r| r.as_str()) != Some("model"))
+                        {
+                            if let Some(m_obj) = last_u.as_object_mut() {
+                                m_obj.insert("parts".into(), serde_json::json!([{ "text": trimmed }]));
+                            }
+                        } else {
+                            arr.push(serde_json::json!({ "role": "user", "parts": [{ "text": trimmed }] }));
+                        }
+                    }
+                }
+                "openai_responses" => {
+                    if let Some(inp) = obj.get_mut("input") {
+                        if inp.is_string() {
+                            *inp = serde_json::json!(trimmed);
+                        } else if let Some(arr) = inp.as_array_mut() {
+                            if let Some(last_u) = arr.iter_mut().rev().find(|m| {
+                                m.get("role").and_then(|r| r.as_str()) == Some("user")
+                            }) {
+                                if let Some(m_obj) = last_u.as_object_mut() {
+                                    m_obj.insert("content".into(), serde_json::json!(trimmed));
+                                }
+                            } else {
+                                arr.push(serde_json::json!({ "type": "message", "role": "user", "content": trimmed }));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(arr) = obj.get_mut("messages").and_then(|v| v.as_array_mut()) {
+                        if let Some(last_u) = arr
+                            .iter_mut()
+                            .rev()
+                            .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+                        {
+                            if let Some(m_obj) = last_u.as_object_mut() {
+                                m_obj.insert("content".into(), serde_json::json!(trimmed));
+                            }
+                        } else {
+                            arr.push(serde_json::json!({ "role": "user", "content": trimmed }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForkDiffExport {
     pub original_step_id: String,
@@ -672,6 +823,105 @@ impl TrajectoryStore {
             by_model,
         })
     }
+
+    /// Exports local trajectory steps as a standard JSONL evaluation dataset (one JSON object per line),
+    /// applying Guardrail secret & PII redaction by default so datasets can be shared safely.
+    pub fn export_eval_jsonl(
+        &self,
+        session_id: Option<&str>,
+        limit: usize,
+        redact_secrets: bool,
+    ) -> Result<EvalExportResult, TrajectoryError> {
+        let cap = limit.clamp(1, 2000) as i64;
+        let conn = self.conn.lock().expect("trajectory mutex poisoned");
+        let steps: Vec<TrajectoryStep> = if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+            let mut stmt = conn.prepare(
+                "
+                SELECT
+                    step_id, workspace, session_id, parent_step_id, turn_index,
+                    protocol, channel_id, requested_model, actual_model, route_mode,
+                    sticky_hit, ttft_ms, input_tokens, cache_read_tokens, output_tokens,
+                    status, request_json, response_text, tool_calls_json, created_at_ms
+                FROM trajectory_steps
+                WHERE session_id = ?1
+                ORDER BY turn_index ASC, created_at_ms ASC
+                LIMIT ?2
+                ",
+            )?;
+            let rows = stmt.query_map(params![sid, cap], map_step_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        } else {
+            let mut stmt = conn.prepare(
+                "
+                SELECT
+                    step_id, workspace, session_id, parent_step_id, turn_index,
+                    protocol, channel_id, requested_model, actual_model, route_mode,
+                    sticky_hit, ttft_ms, input_tokens, cache_read_tokens, output_tokens,
+                    status, request_json, response_text, tool_calls_json, created_at_ms
+                FROM trajectory_steps
+                ORDER BY created_at_ms DESC
+                LIMIT ?1
+                ",
+            )?;
+            let rows = stmt.query_map(params![cap], map_step_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+
+        let mut lines = Vec::with_capacity(steps.len());
+        let mut total_redactions = 0usize;
+
+        for step in &steps {
+            let (req_str, c1) = if redact_secrets {
+                redact_sensitive_text(&step.request_json, true, true)
+            } else {
+                (step.request_json.clone(), 0)
+            };
+            let (resp_str, c2) = if redact_secrets {
+                redact_sensitive_text(&step.response_text, true, true)
+            } else {
+                (step.response_text.clone(), 0)
+            };
+            total_redactions += c1 + c2;
+
+            let req_val = serde_json::from_str::<serde_json::Value>(&req_str)
+                .unwrap_or_else(|_| serde_json::json!({ "raw": req_str }));
+            let record = serde_json::json!({
+                "id": step.step_id,
+                "session_id": step.session_id,
+                "parent_step_id": step.parent_step_id,
+                "turn_index": step.turn_index,
+                "protocol": step.protocol,
+                "model": step.actual_model,
+                "channel_id": step.channel_id,
+                "route_mode": step.route_mode,
+                "sticky_hit": step.sticky_hit,
+                "ttft_ms": step.ttft_ms,
+                "input_tokens": step.input_tokens,
+                "cache_read_tokens": step.cache_read_tokens,
+                "output_tokens": step.output_tokens,
+                "status": step.status,
+                "request": req_val,
+                "response": resp_str,
+                "created_at_ms": step.created_at_ms,
+            });
+            lines.push(serde_json::to_string(&record)?);
+        }
+
+        Ok(EvalExportResult {
+            count: lines.len(),
+            redacted: redact_secrets,
+            redactions_applied: total_redactions,
+            jsonl: lines.join("\n"),
+        })
+    }
 }
 
 fn map_step_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrajectoryStep> {
@@ -853,5 +1103,67 @@ mod tests {
         assert!(exported.markdown.contains("[REDACTED_EMAIL]"));
         assert!(exported.markdown.contains("## Performance & Token Comparison"));
         assert!(exported.markdown.contains("```diff"));
+    }
+
+    #[test]
+    fn edit_replay_overrides_and_eval_jsonl_redaction_work_cleanly() {
+        let mut req = serde_json::json!({
+            "model": "claude-sonnet-4-20250514",
+            "stream": true,
+            "system": "Old sys",
+            "messages": [
+                { "role": "user", "content": "Old turn 1" },
+                { "role": "assistant", "content": "Ack 1" },
+                { "role": "user", "content": "Old turn 2" }
+            ]
+        });
+        let edit = EditReplayRequest {
+            target_model: "gpt-4o".into(),
+            override_system: Some("New strict sys".into()),
+            override_last_user: Some("Edited final prompt".into()),
+            trim_messages_before: Some(2),
+            override_request_json: None,
+        };
+        apply_edit_replay_overrides(&mut req, "anthropic", &edit);
+        assert_eq!(req["model"], "gpt-4o");
+        assert_eq!(req["stream"], false);
+        assert_eq!(req["system"], "New strict sys");
+        assert_eq!(req["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(req["messages"][0]["content"], "Edited final prompt");
+
+        let store = TrajectoryStore::open_in_memory().unwrap();
+        store
+            .append_step(&TrajectoryStep {
+                step_id: "eval_1".into(),
+                workspace: "loomgate".into(),
+                session_id: "eval_sess".into(),
+                parent_step_id: None,
+                turn_index: 1,
+                protocol: "openai".into(),
+                channel_id: "openai-primary".into(),
+                requested_model: "gpt-4o".into(),
+                actual_model: "gpt-4o".into(),
+                route_mode: "lock".into(),
+                sticky_hit: false,
+                ttft_ms: 88,
+                input_tokens: 100,
+                cache_read_tokens: 0,
+                output_tokens: 20,
+                status: "completed".into(),
+                request_json: r#"{"model":"gpt-4o","messages":[{"role":"user","content":"key sk-eval-secret1234567890"}]}"#.into(),
+                response_text: "Token Bearer tok_eval_9876543210".into(),
+                tool_calls_json: "[]".into(),
+                created_at_ms: 1000,
+            })
+            .unwrap();
+
+        let exp = store.export_eval_jsonl(Some("eval_sess"), 50, true).unwrap();
+        assert_eq!(exp.count, 1);
+        assert!(exp.redacted && exp.redactions_applied >= 2);
+        assert!(!exp.jsonl.contains("sk-eval-secret1234567890"));
+        assert!(!exp.jsonl.contains("tok_eval_9876543210"));
+        let parsed: serde_json::Value = serde_json::from_str(&exp.jsonl).unwrap();
+        assert_eq!(parsed["id"], "eval_1");
+        assert_eq!(parsed["model"], "gpt-4o");
     }
 }

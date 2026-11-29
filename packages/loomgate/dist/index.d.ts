@@ -138,6 +138,41 @@ export interface ForkDiffExport {
   markdown: string;
 }
 
+export interface EditReplayRequest {
+  target_model: string;
+  override_system?: string;
+  override_last_user?: string;
+  trim_messages_before?: number;
+  override_request_json?: Record<string, unknown>;
+}
+
+export interface EvalExportResult {
+  count: number;
+  redacted: boolean;
+  redactions_applied: number;
+  jsonl: string;
+}
+
+export interface CacheBenchGroupMetrics {
+  turns: number;
+  sticky_hits: number;
+  cache_read_tokens: number;
+  input_tokens: number;
+  avg_cache_hit_ratio: number;
+  avg_ttft_ms: number;
+  p95_ttft_ms: number;
+  latencies_ms: number[];
+}
+
+export interface CacheBenchReport {
+  model: string;
+  protocol: "anthropic" | "openai" | "responses";
+  turns: number;
+  control: CacheBenchGroupMetrics;
+  treatment: CacheBenchGroupMetrics;
+  cache_hit_lift_pp: number;
+}
+
 export interface TrafficInspectEntry {
   request_id: string;
   ts_ms: number;
@@ -181,6 +216,17 @@ export class LoomGateClient {
   sessions(): Promise<SessionSummary[]>;
   sessionSteps(sessionId: string): Promise<TrajectoryStep[]>;
   forkStep(stepId: string, targetModel: string): Promise<ForkDiffResult>;
+  editAndReplayStep(stepId: string, edit: EditReplayRequest): Promise<ForkDiffResult>;
+  exportEvalJsonl(opts?: {
+    sessionId?: string;
+    limit?: number;
+    redact?: boolean;
+  }): Promise<EvalExportResult>;
+  runCacheBenchmark(opts?: {
+    model?: string;
+    turns?: number;
+    protocol?: "anthropic" | "openai" | "responses";
+  }): Promise<CacheBenchReport>;
   exportForkDiff(
     originalStepId: string,
     forkedStepId: string,

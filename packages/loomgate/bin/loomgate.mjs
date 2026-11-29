@@ -2,7 +2,7 @@
 import { LoomGateClient } from "../dist/index.js";
 
 function usage() {
-  console.log(`LoomGate CLI v1.1.0 — Edge-Cloud Hybrid Microkernel AI Gateway
+  console.log(`LoomGate CLI v1.2.0 — Edge-Cloud Hybrid Microkernel AI Gateway
 
 Usage:
   loomgate status                                Show health, channels, middleware & cloud status
@@ -10,6 +10,9 @@ Usage:
   loomgate steps <session_id>                    List turns/steps in a session
   loomgate fork <step_id> <target_model>         Fork & diff a historical step on another model
   loomgate diff-export <orig_id> <fork_id>       Export Guardrail-redacted Markdown Fork & Diff report
+  loomgate eval-export [session_id] [--no-redact] Export Guardrail-redacted JSONL evaluation dataset
+  loomgate bench [--model <m>] [--turns <n>] [--protocol anthropic|openai|responses]
+                                                 Run A/B Prompt Cache stickiness benchmark (Control vs Treatment)
   loomgate savings [days]                        Show Prompt Caching & Ctrl+C stop-loss savings (default: 30d)
   loomgate inspector [limit]                     List recent Live Traffic Inspector entries (default: 50)
   loomgate local scan [ports_csv]                Scan localhost for Ollama / LM Studio / vLLM runtimes
@@ -55,6 +58,57 @@ async function main() {
       const noRedact = args.includes("--no-redact");
       const res = await client.exportForkDiff(sub, a1, !noRedact);
       console.log(res.markdown);
+    } else if (cmd === "eval-export") {
+      const rest = args.slice(1);
+      const noRedact = rest.includes("--no-redact");
+      let sessionId;
+      let limit;
+      for (let i = 0; i < rest.length; i++) {
+        const tok = rest[i];
+        if (tok === "--no-redact") continue;
+        if (tok === "--limit" && rest[i + 1]) {
+          limit = Number(rest[++i]);
+        } else if (tok.startsWith("--limit=")) {
+          limit = Number(tok.slice("--limit=".length));
+        } else if (!tok.startsWith("--") && !sessionId) {
+          sessionId = tok;
+        }
+      }
+      const res = await client.exportEvalJsonl({
+        sessionId,
+        redact: !noRedact,
+        ...(Number.isFinite(limit) ? { limit } : {}),
+      });
+      if (res.jsonl) {
+        process.stdout.write(res.jsonl.endsWith("\n") ? res.jsonl : `${res.jsonl}\n`);
+      }
+    } else if (cmd === "bench") {
+      const rest = args.slice(1);
+      let model;
+      let turns;
+      let protocol;
+      for (let i = 0; i < rest.length; i++) {
+        const tok = rest[i];
+        if (tok === "--model" && rest[i + 1]) {
+          model = rest[++i];
+        } else if (tok.startsWith("--model=")) {
+          model = tok.slice("--model=".length);
+        } else if (tok === "--turns" && rest[i + 1]) {
+          turns = Number(rest[++i]);
+        } else if (tok.startsWith("--turns=")) {
+          turns = Number(tok.slice("--turns=".length));
+        } else if (tok === "--protocol" && rest[i + 1]) {
+          protocol = rest[++i];
+        } else if (tok.startsWith("--protocol=")) {
+          protocol = tok.slice("--protocol=".length);
+        }
+      }
+      const report = await client.runCacheBenchmark({
+        ...(model ? { model } : {}),
+        ...(Number.isFinite(turns) ? { turns } : {}),
+        ...(protocol ? { protocol } : {}),
+      });
+      console.log(JSON.stringify(report, null, 2));
     } else if (cmd === "savings") {
       const days = sub !== undefined ? Number(sub) : 30;
       console.log(JSON.stringify(await client.savings(Number.isFinite(days) ? days : 30), null, 2));

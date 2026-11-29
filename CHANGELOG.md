@@ -2,6 +2,18 @@
 
 All notable changes to **LoomGate** are documented in this file.
 
+## [1.2.0] - 2026-11-28
+
+### Added
+- **Trajectory Studio 3.0 — Edit & Replay Any Historical Turn**:
+  - Added `EditReplayRequest`, `apply_edit_replay_overrides`, and `GatewayEngine::edit_and_replay_step` supporting cross-protocol overrides (Anthropic, OpenAI Chat, OpenAI Responses, Gemini) for target model, System Prompt, last User message, context pruning (`trim_messages_before`), or full JSON payload override.
+  - Exposed `POST /api/steps/:step_id/replay`, Tauri `edit_and_replay_step`, SDK `client.editAndReplayStep`, and an inline **Edit & Replay** editor panel on every step card in `TrajectoryPage.tsx` with immediate Fork Diff rendering.
+- **Built-In `loomgate bench` A/B Cache-Stickiness Benchmark**:
+  - Added `LoomGateClient.runCacheBenchmark` and CLI `loomgate bench [--model <m>] [--turns <n>] [--protocol anthropic|openai|responses]` comparing unpinned Control turns against LoomGate Sticky Treatment turns (measuring sticky hits, `cache_read_tokens`, `avg_cache_hit_ratio`, `avg_ttft_ms`, `p95_ttft_ms`, and `cache_hit_lift_pp`).
+- **Guardrail-Redacted JSONL Eval Dataset Export**:
+  - Added `TrajectoryStore::export_eval_jsonl`, `GET /api/sessions/export-eval`, Tauri `export_eval_jsonl`, CLI `loomgate eval-export [session_id] [--no-redact]`, and Desktop **Export Eval JSONL** download button (deterministically scrubbing `sk-*`, `Bearer`, emails, and phone numbers by default).
+- Expanded Rust workspace unit tests to **37/37** and end-to-end conformance suite to **25/25**.
+
 ## [1.1.0] - 2026-11-28
 
 ### Added

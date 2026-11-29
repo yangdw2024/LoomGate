@@ -10,6 +10,9 @@ independently before reporting the final scorecard.
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -1128,6 +1131,145 @@ def test_22_expanded_12_builtin_client_profiles():
     return f"all {len(expected_12)} built-in profiles verified (incl. deepseek_harness, opencode, claude_desktop, aider)"
 
 
+def test_23_trajectory_studio_edit_and_replay():
+    reset_all()
+    sess_id = f"edit-replay-sess-{int(time.time())}"
+    st1, h1, body1 = http_json(
+        "POST",
+        f"{GATEWAY}/v1/messages",
+        {
+            "model": "claude-sonnet-4-20250514",
+            "max_tokens": 128,
+            "stream": False,
+            "system": "Original casual assistant",
+            "messages": [{"role": "user", "content": "Original user prompt before edit"}],
+        },
+        headers={"X-Session-Id": sess_id},
+    )
+    assert st1 == 200, f"initial anthropic request failed: {st1} {body1}"
+    orig_step_id = get_header(h1, "X-Gateway-Step-Id")
+    assert orig_step_id, f"missing X-Gateway-Step-Id: {h1}"
+
+    st_rep, _, diff = http_json(
+        "POST",
+        f"{GATEWAY}/api/steps/{orig_step_id}/replay",
+        {
+            "target_model": "gpt-4o",
+            "override_system": "Strict reviewer",
+            "override_last_user": "EDITED_REPLAY_PROMPT_XYZ",
+        },
+    )
+    assert st_rep == 200, f"replay endpoint failed: {st_rep} {diff}"
+    forked = diff.get("forked", {})
+    forked_step_id = forked.get("step_id")
+    assert forked_step_id, f"missing forked step_id: {diff}"
+    assert forked.get("parent_step_id") == orig_step_id, (
+        f"expected parent_step_id={orig_step_id}, got {forked.get('parent_step_id')}"
+    )
+
+    st_stats, _, stats = http_json("GET", f"{UPSTREAMS['openai-primary']}/__admin/stats")
+    assert st_stats == 200, f"openai-primary stats failed: {st_stats} {stats}"
+    last_req_str = json.dumps(stats.get("last_request"), ensure_ascii=False)
+    assert "EDITED_REPLAY_PROMPT_XYZ" in last_req_str, (
+        f"override_last_user missing from openai-primary last_request: {last_req_str}"
+    )
+    assert "Strict reviewer" in last_req_str, (
+        f"override_system missing from openai-primary last_request: {last_req_str}"
+    )
+
+    st_steps, _, steps_body = http_json("GET", f"{GATEWAY}/api/sessions/{sess_id}/steps")
+    assert st_steps == 200, f"GET session steps failed: {st_steps} {steps_body}"
+    steps = steps_body.get("steps", [])
+    persisted_fork = next((s for s in steps if s.get("step_id") == forked_step_id), None)
+    assert persisted_fork is not None, f"forked step {forked_step_id} not persisted in session steps: {steps}"
+    assert persisted_fork.get("parent_step_id") == orig_step_id, (
+        f"persisted parent_step_id mismatch: {persisted_fork}"
+    )
+    return f"replayed {orig_step_id[:8]} -> {forked_step_id[:8]} on gpt-4o with system & user overrides persisted"
+
+
+def test_24_guardrail_redacted_jsonl_eval_export():
+    reset_all()
+    sess_id = f"eval-export-sess-{int(time.time())}"
+    st_seed, _, body_seed = http_json(
+        "POST",
+        f"{GATEWAY}/v1/chat/completions",
+        {
+            "model": "gpt-4o-mini",
+            "stream": False,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "Export eval test with sk-eval-secret1234567890 and Bearer tok_evalsecret987654",
+                }
+            ],
+        },
+        headers={"X-Session-Id": sess_id},
+    )
+    assert st_seed == 200, f"seed request failed: {st_seed} {body_seed}"
+
+    st_exp, _, exp = http_json("GET", f"{GATEWAY}/api/sessions/export-eval?limit=50&redact=true")
+    assert st_exp == 200, f"export-eval failed: {st_exp} {exp}"
+    assert exp.get("count", 0) >= 1, f"expected count >= 1: {exp}"
+    assert exp.get("redacted") is True, f"expected redacted == True: {exp}"
+
+    jsonl = exp.get("jsonl", "")
+    lines = [ln for ln in jsonl.splitlines() if ln.strip()]
+    assert len(lines) >= 1, f"expected >= 1 JSONL line: {exp}"
+    for idx, ln in enumerate(lines):
+        row = json.loads(ln)
+        for key in ("id", "model", "request", "response"):
+            assert key in row, f"JSONL line {idx} missing key '{key}': {row}"
+
+    assert "sk-eval-secret1234567890" not in jsonl, "raw sk-eval secret leaked into JSONL export!"
+    assert "tok_evalsecret987654" not in jsonl, "raw Bearer secret leaked into JSONL export!"
+    assert re.search(r"sk-[A-Za-z0-9_-]{8,}", jsonl) is None, "raw sk- secret pattern leaked into JSONL export!"
+    assert re.search(r"Bearer\s+[A-Za-z0-9._-]{8,}", jsonl) is None, "raw Bearer token pattern leaked into JSONL export!"
+    return f"exported {exp['count']} JSONL eval rows, redactions={exp.get('redactions_applied', 0)}, zero raw secrets"
+
+
+def test_25_loomgate_bench_ab_cache_stickiness_cli():
+    reset_all()
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cli_path = os.path.join(repo_root, "packages", "loomgate", "bin", "loomgate.mjs")
+    env = os.environ.copy()
+    env["LOOMGATE_URL"] = GATEWAY
+
+    proc = subprocess.run(
+        [
+            "node",
+            cli_path,
+            "bench",
+            "--model",
+            "claude-sonnet-4-20250514",
+            "--turns",
+            "5",
+            "--protocol",
+            "anthropic",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=env,
+    )
+    assert proc.returncode == 0, f"loomgate bench exited {proc.returncode}: stderr={proc.stderr} stdout={proc.stdout}"
+    report = json.loads(proc.stdout)
+    ctrl = report["control"]
+    treat = report["treatment"]
+    assert treat["sticky_hits"] >= 4, f"expected treatment.sticky_hits >= 4, got {treat}"
+    assert treat["cache_read_tokens"] > ctrl["cache_read_tokens"], (
+        f"expected treatment.cache_read_tokens > control: treat={treat}, ctrl={ctrl}"
+    )
+    assert treat["avg_cache_hit_ratio"] > ctrl["avg_cache_hit_ratio"], (
+        f"expected treatment.avg_cache_hit_ratio > control: treat={treat}, ctrl={ctrl}"
+    )
+    return (
+        f"treatment sticky_hits={treat['sticky_hits']}/4, "
+        f"cache_read={treat['cache_read_tokens']} vs ctrl={ctrl['cache_read_tokens']}, "
+        f"lift=+{report['cache_hit_lift_pp']}pp"
+    )
+
+
 if __name__ == "__main__":
     tests = [
         ("1. Session Stickiness (no X-Session-Id)", test_1_session_stickiness_without_session_id),
@@ -1152,6 +1294,9 @@ if __name__ == "__main__":
         ("20. v1.1.0 Mid-Stream Guardrail Blocks High-Risk Tool", test_20_streaming_guardrail_blocks_high_risk_tool_midstream),
         ("21. v1.1.0 Live Traffic Inspector API & Secret Redaction", test_21_live_traffic_inspector_api_and_secret_redaction),
         ("22. v1.1.0 Expanded 12 Built-In Client Profiles", test_22_expanded_12_builtin_client_profiles),
+        ("23. v1.2.0 Trajectory Studio Edit & Replay", test_23_trajectory_studio_edit_and_replay),
+        ("24. v1.2.0 Guardrail-Redacted JSONL Eval Export", test_24_guardrail_redacted_jsonl_eval_export),
+        ("25. v1.2.0 loomgate bench A/B Cache Stickiness CLI", test_25_loomgate_bench_ab_cache_stickiness_cli),
     ]
     failed = 0
     for name, fn in tests:

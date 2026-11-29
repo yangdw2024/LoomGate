@@ -39,6 +39,7 @@ pub use middleware::{
 };
 pub use router::{ChannelHealth, ChannelSnapshot};
 pub use trajectory::{
-    render_fork_diff_markdown, ForkDiffExport, ForkDiffResult, ModelSavingsRow, SavingsSummary,
-    SessionSummary, TrajectoryError, TrajectoryStep, TrajectoryStore,
+    apply_edit_replay_overrides, render_fork_diff_markdown, EditReplayRequest, EvalExportResult,
+    ForkDiffExport, ForkDiffResult, ModelSavingsRow, SavingsSummary, SessionSummary,
+    TrajectoryError, TrajectoryStep, TrajectoryStore,
 };

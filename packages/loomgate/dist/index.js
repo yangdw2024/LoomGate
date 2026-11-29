@@ -89,6 +89,179 @@ export class LoomGateClient {
     });
   }
 
+  editAndReplayStep(stepId, edit) {
+    return this._mustOk("POST", `/api/steps/${encodeURIComponent(stepId)}/replay`, edit);
+  }
+
+  exportEvalJsonl(opts = {}) {
+    const params = new URLSearchParams();
+    if (opts.sessionId) {
+      params.set("session_id", String(opts.sessionId));
+    }
+    if (opts.limit !== undefined && opts.limit !== null) {
+      params.set("limit", String(opts.limit));
+    }
+    if (opts.redact !== undefined) {
+      params.set("redact", opts.redact ? "true" : "false");
+    }
+    const qs = params.toString();
+    return this._mustOk("GET", `/api/sessions/export-eval${qs ? `?${qs}` : ""}`);
+  }
+
+  async runCacheBenchmark(opts = {}) {
+    const protocol = opts.protocol || "anthropic";
+    const defaultModel =
+      protocol === "anthropic"
+        ? "claude-sonnet-4-20250514"
+        : protocol === "responses"
+          ? "gpt-5-codex"
+          : "gpt-4o";
+    const model = opts.model || defaultModel;
+    const turns = Math.max(2, Number(opts.turns) || 5);
+    const systemPrompt =
+      "You are a deterministic LoomGate cache stickiness benchmark assistant. Answer concisely in one sentence.";
+
+    const extractUsage = (data) => {
+      const usage = data && typeof data === "object" && data.usage ? data.usage : {};
+      if (protocol === "anthropic") {
+        const cacheRead = Number(usage.cache_read_input_tokens || 0);
+        const input = Number(usage.input_tokens || 0) + cacheRead;
+        return { cacheRead, input };
+      }
+      if (protocol === "responses") {
+        const cacheRead = Number(usage.input_tokens_details?.cached_tokens || 0);
+        const input = Math.max(Number(usage.input_tokens || 0), cacheRead);
+        return { cacheRead, input };
+      }
+      const cacheRead = Number(
+        usage.prompt_tokens_details?.cached_tokens ?? usage.cache_read_input_tokens ?? 0
+      );
+      const rawInput = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0);
+      const input = Math.max(rawInput, cacheRead);
+      return { cacheRead, input };
+    };
+
+    const percentile = (values, p) => {
+      if (values.length === 0) return 0;
+      const sorted = [...values].sort((a, b) => a - b);
+      const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1));
+      return Number(sorted[idx].toFixed(2));
+    };
+
+    const runGroup = async (mode) => {
+      const ts = Date.now();
+      const latencies = [];
+      let stickyHits = 0;
+      let totalCacheRead = 0;
+      let totalInput = 0;
+      const history = [];
+
+      for (let turn = 0; turn < turns; turn++) {
+        const isControl = mode === "control";
+        const sessionId = isControl ? `bench-ctrl-${ts}-${turn}` : `bench-sticky-${ts}`;
+        const turnMessages = isControl
+          ? [
+              { role: "user", content: `[nonce=${ts}-${turn}] Analyze module turn 0` },
+              ...history.slice(1),
+              ...(turn > 0 ? [{ role: "user", content: `Follow-up turn ${turn}: summarize diff` }] : []),
+            ]
+          : [
+              ...history,
+              { role: "user", content: `Turn ${turn}: inspect shared workspace context` },
+            ];
+
+        const t0 = performance.now();
+        let res;
+        if (protocol === "anthropic") {
+          res = await this.messages(
+            {
+              model,
+              max_tokens: 128,
+              stream: false,
+              system: [
+                {
+                  type: "text",
+                  text: systemPrompt,
+                  cache_control: { type: "ephemeral" },
+                },
+              ],
+              messages: turnMessages,
+            },
+            { sessionId }
+          );
+        } else if (protocol === "responses") {
+          res = await this.responses(
+            {
+              model,
+              stream: false,
+              instructions: systemPrompt,
+              input: turnMessages.map((m) => `${m.role}: ${m.content}`).join("\n"),
+            },
+            { sessionId }
+          );
+        } else {
+          res = await this.chatCompletions(
+            {
+              model,
+              stream: false,
+              messages: [{ role: "system", content: systemPrompt }, ...turnMessages],
+            },
+            { sessionId }
+          );
+        }
+        const elapsedMs = Number((performance.now() - t0).toFixed(2));
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error(
+            `Benchmark ${mode} turn ${turn} failed with HTTP ${res.status}: ${JSON.stringify(res.data)}`
+          );
+        }
+
+        latencies.push(elapsedMs);
+        if ((res.headers["x-gateway-sticky-hit"] || "").toLowerCase() === "true") {
+          stickyHits += 1;
+        }
+        const { cacheRead, input } = extractUsage(res.data);
+        totalCacheRead += cacheRead;
+        totalInput += input;
+
+        history.push({ role: "user", content: `Turn ${turn}: inspect shared workspace context` });
+        history.push({ role: "assistant", content: `Ack turn ${turn}` });
+      }
+
+      const avgRatio = totalInput > 0 ? Number((totalCacheRead / totalInput).toFixed(4)) : 0;
+      const avgTtft =
+        latencies.length > 0
+          ? Number((latencies.reduce((acc, v) => acc + v, 0) / latencies.length).toFixed(2))
+          : 0;
+
+      return {
+        turns,
+        sticky_hits: stickyHits,
+        cache_read_tokens: totalCacheRead,
+        input_tokens: totalInput,
+        avg_cache_hit_ratio: avgRatio,
+        avg_ttft_ms: avgTtft,
+        p95_ttft_ms: percentile(latencies, 0.95),
+        latencies_ms: latencies,
+      };
+    };
+
+    const control = await runGroup("control");
+    const treatment = await runGroup("treatment");
+    const cache_hit_lift_pp = Number(
+      ((treatment.avg_cache_hit_ratio - control.avg_cache_hit_ratio) * 100).toFixed(2)
+    );
+
+    return {
+      model,
+      protocol,
+      turns,
+      control,
+      treatment,
+      cache_hit_lift_pp,
+    };
+  }
+
   exportForkDiff(originalStepId, forkedStepId, redactSecrets = true) {
     return this._mustOk("POST", "/api/steps/export-diff", {
       original_step_id: originalStepId,
