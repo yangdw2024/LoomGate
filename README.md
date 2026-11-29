@@ -2,7 +2,7 @@
 
 # LoomGate
 
-**The local-first Rust AI gateway built for Claude Code, Codex CLI, Gemini CLI, and Cursor — stop burning prompt cache, losing thinking signatures, or paying for aborted streams.**
+**The local-first Rust AI gateway built for Claude Code, Codex CLI, Gemini CLI, DeepSeek Harness, and Cursor — stop burning prompt cache, losing thinking signatures, or paying for aborted streams.**
 
 [![Release](https://img.shields.io/github/v/release/yangdw2024/LoomGate?color=388bfd&label=Release)](https://github.com/yangdw2024/LoomGate/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/yangdw2024/LoomGate/ci.yml?label=CI)](https://github.com/yangdw2024/LoomGate/actions/workflows/ci.yml)
@@ -14,31 +14,30 @@
 
 <br />
 
-<!-- Replace with your captured screenshot following docs/assets/SCREENSHOT_GUIDE.md -->
 <img src="docs/assets/loomgate-trajectory-diff.png" alt="LoomGate Studio — Trajectory Fork & Diff, Prefix-Cache Sticky P2C Routing, and Local Savings Telemetry" width="960" />
 
 </div>
 
 ---
 
-Ordinary API proxies break coding agents in subtle, expensive ways: round-robin load balancing destroys KV prompt cache every turn, protocol translators silently strip `cache_control` or `thought_signature`, `Ctrl+C` leaves upstream streams billing in the background, and you have no way to replay a bad turn on another model.
+Ordinary API proxies break coding agents in subtle, expensive ways: round-robin load balancing destroys KV prompt cache every turn, protocol translators silently strip `cache_control` or `thought_signature`, `Ctrl+C` leaves upstream streams billing in the background, and you have no way to inspect, edit, or replay a bad turn on another model.
 
-**LoomGate** is a single Rust microkernel (`gateway-core`) embedded in a lightweight **Tauri v2 desktop app** (and runnable as a **Docker Web Console**) that fixes all four while keeping **100% of your prompts in local SQLite WAL**.
+**LoomGate** is a single Rust microkernel (`gateway-core`) embedded in a lightweight **Tauri v2 desktop app** (and runnable as a **Docker Web Console** with a **Mobile/Tailscale cockpit**) that fixes all four while keeping **100% of your prompts in local SQLite WAL**.
 
 ---
 
 ## Why LoomGate vs. Ordinary Proxies
 
-| Capability | Direct to Provider | Ordinary Proxy (LiteLLM / One-API) | **LoomGate (`v1.0.0`)** |
+| Capability | Direct to Provider | Ordinary Proxy (LiteLLM / One-API) | **LoomGate (`v2.0.0`)** |
 |---|:---:|:---:|:---:|
-| **Lossless 3-Protocol IR** (`Anthropic` / `OpenAI` / `Gemini`) | Single vendor only | Often drops `cache_control`, `thinking/signature`, `thought_signature`, or `strict` tool schemas | **Lossless Canonical IR + sidecar `SignatureCache`** (auto-rehydrates stripped `thought_signature` across turns) |
-| **Prompt-Cache Prefix Affinity** | Tied to 1 key/account | Round-robin / random routing invalidates KV cache across channels | **Turn-1-stable Prefix-Cache Sticky + P2C Router** pins a session to one healthy channel even without `X-Session-Id` |
-| **Zero Silent Downgrade** | N/A | Silent fallback can quietly swap models | Explicit **`Lock` mode** (never downgrades) vs **`Stage-Aware`**, with `X-Gateway-Actual-Model` on every response |
-| **Mid-Stream `Ctrl+C` Stop-Loss** | Client-dependent | Proxy often drains upstream response after client disconnects | **Zero-buffer UTF-8 SSE FSM with `Drop` cancel propagation** immediately aborts upstream TCP & logs `aborted_by_client` |
-| **Claude CLI `/v1/messages/count_tokens`** | Anthropic only | Frequently 404 when routing Claude Code to OpenAI / Gemini | **Native pass-through + deterministic IR fallback** so Claude CLI preflight never fails |
-| **Trajectory Replay & Fork/Diff** | None | Centralized request logs only (no branching replay) | **Local SQLite WAL append-only tree**: fork any past turn onto another model, line-level diff, Guardrail-redacted Markdown/SVG/PNG export |
-| **Local Offline Fallback** | None | Manual config | **Parallel `<= 350ms` auto-discovery** for Ollama (`:11434`), LM Studio (`:1234`), vLLM (`:8000`) with automatic `offline_fallback` |
-| **Privacy Boundary** | Sent to vendor | Centralized proxy server stores full prompts | **100% local SQLite WAL**; optional cloud control plane accepts **SHA-256 hashed IDs & numeric metrics only** |
+| **Lossless 4-Protocol IR** (`Anthropic` / `OpenAI Chat` / `Responses /v1/responses` / `Gemini`) | Single vendor only | Often drops `cache_control`, `thinking/signature`, `thought_signature`, `reasoning.effort`, or `strict` tools | **Lossless Canonical IR + sidecar `SignatureCache`** (auto-rehydrates stripped `thought_signature` across turns) |
+| **Prompt-Cache Prefix Affinity** | Tied to 1 key/account | Round-robin / random routing invalidates KV cache across channels | **Turn-1-stable Prefix-Cache Sticky + P2C Router** + built-in `loomgate bench` A/B proof |
+| **Zero Silent Downgrade & Budget Circuit Breakers** | N/A | Silent fallback can quietly swap models | Explicit **`Lock`** vs **`Stage-Aware`** + **Team Budget Circuit Breakers** (`reject` / explicit `X-Gateway-Budget-Downgrade`) |
+| **Mid-Stream `Ctrl+C` Stop-Loss & Kill-Switch** | Client-dependent | Proxy often drains upstream response after client disconnects | **Zero-buffer UTF-8 SSE FSM with `Drop` cancel** + **Emergency Kill-Switch** (`503 emergency_kill_switch`) |
+| **Live Traffic Inspector & Streaming Guardrail** | None | Raw text logs only | **"Charles for AI Agents"**: 200-entry redacted ring buffer, Canonical IR + SSE timeline, mid-stream tool interception |
+| **Trajectory Studio 3.0 (Edit, Replay & Eval)** | None | Centralized request logs only (no branching replay) | **SQLite WAL tree**: edit & replay any turn (`/api/steps/:id/replay`), line diff, Guardrail-redacted Markdown/SVG/PNG & **JSONL Eval export** |
+| **Agent Ecosystem & Local Offline Fallback** | None | Manual config | **12 built-in agent profiles** + **`dsh-loomgate` plugin** + **`<= 350ms` Ollama/LM Studio/vLLM auto-discovery** + `stdio` MCP bridge |
+| **Privacy Boundary** | Sent to vendor | Centralized proxy stores full prompts | **100% local SQLite WAL**; optional Cloud Control Plane (PostgreSQL/Redis Lua/ClickHouse) accepts **SHA-256 hashed IDs & metrics only** |
 
 ---
 
@@ -46,30 +45,32 @@ Ordinary API proxies break coding agents in subtle, expensive ways: round-robin 
 
 ```mermaid
 flowchart TB
-    subgraph Agents["AI Coding Agents & SDKs"]
+    subgraph Agents["AI Coding Agents, Plugins & SDKs (12 Built-in Profiles)"]
         A1["Claude Code / Codex CLI / Gemini CLI<br/>(One-Click Atomic .bak Takeover)"]
-        A2["Cursor / Cline / Roo Code / Cherry Studio / Trae<br/>(Setup Wizards + Custom TOML/JSON Profiles)"]
-        A3["OpenAI / Anthropic / Gemini SDKs & npx loomgate"]
+        A2["DeepSeek Harness (dsh-loomgate) / Cursor / OpenCode / Aider<br/>(Setup Wizards + Custom TOML/JSON Profiles)"]
+        A3["OpenAI (/v1/responses & /v1/chat/completions) · Anthropic · Gemini SDKs · npx loomgate"]
     end
 
-    subgraph Kernel["LoomGate Microkernel (127.0.0.1:8787 · Tauri v2 Desktop or Docker Web Console)"]
+    subgraph Kernel["LoomGate Microkernel (127.0.0.1:8787 · Tauri v2 Desktop · Docker Web Console · Mobile/Tailscale Cockpit)"]
         direction TB
-        IN["Protocol Ingress & Split Auth<br/>/v1/messages · /v1/messages/count_tokens · /v1/chat/completions · /v1beta/models/:action<br/>api_key (/v1*, /v1beta*) | admin_password (/api*)"]
-        MW["Onion Middleware Pipeline<br/>Ingress RateLimit → Guardrail (PII/Secret Redaction & High-Risk Tool Block) → Context/Memory → MCP Bridge"]
-        IR["Lossless Canonical IR + Sidecar SignatureCache<br/>cache_control · thinking/signature · thought_signature · strict tools · UTF-8 SSE FSM + Drop Cancel"]
-        RT["Prefix-Cache Sticky + P2C Router + 4-Tier Error Governance (L1/L2/L3/L4)<br/>Lock | Stage-Aware | Per-Channel HTTP/SOCKS5 Proxy | Offline Fallback"]
-        SQL[("Local SQLite WAL Trajectory Store<br/>Raw Prompts Stay 100% Local<br/>Fork & Diff · Savings Dashboard · Redacted Export")]
+        IN["Protocol Ingress, Split Auth & Emergency Kill-Switch<br/>/v1/messages · /v1/messages/count_tokens · /v1/chat/completions · /v1/responses · /v1beta/models/:action<br/>api_key (/v1*, /v1beta*) | admin_password (/api*) | GET/POST /api/emergency/kill-switch"]
+        MW["Onion Middleware Pipeline + Live Traffic Inspector (200-entry redacted ring buffer)<br/>RateLimit → Guardrail (Pre-Upstream Redaction + Streaming Tool Intercept) → Context/Memory → HTTP/stdio MCP"]
+        IR["Lossless Canonical IR + Sidecar SignatureCache<br/>cache_control · thinking/signature · thought_signature · reasoning.effort · UTF-8 SSE FSM + Drop Cancel"]
+        RT["Prefix-Cache Sticky + P2C Router + 4-Tier Error Governance + Team Budget Circuit Breakers<br/>Lock | Stage-Aware | Per-Channel HTTP/SOCKS5 Proxy | Offline Fallback"]
+        SQL[("Local SQLite WAL Trajectory Store<br/>Raw Prompts Stay 100% Local<br/>Edit & Replay · Fork & Diff · Redacted JSONL Eval Export · Savings Dashboard")]
         IN --> MW --> IR --> RT --> SQL
     end
 
-    subgraph Upstreams["Upstream Channels"]
+    subgraph Upstreams["Upstream Channels & Optional Governance"]
         U1["Cloud Providers<br/>Anthropic · OpenAI · Gemini"]
         U2["Auto-Discovered Local Runtimes<br/>Ollama · LM Studio · vLLM"]
+        U3["Optional Cloud Control Plane<br/>PostgreSQL · Redis Lua · ClickHouse<br/>(Zero Raw Prompt Telemetry)"]
     end
 
     Agents --> IN
     RT --> U1
     RT -. "Auto-takeover if cloud channels trip/offline" .-> U2
+    SQL -. "SHA-256 session_hash + numeric metrics only" .-> U3
 ```
 
 ---
@@ -78,30 +79,42 @@ flowchart TB
 
 ### Step 1: Install & Start LoomGate (`127.0.0.1:8787`)
 
-Pick your preferred runtime (all three execute the same `gateway-core` microkernel):
+Pick your preferred runtime (all run the same `gateway-core` microkernel):
 
-- **Desktop App (Recommended)** — Download from **[GitHub Releases (`v1.0.0`)](https://github.com/yangdw2024/LoomGate/releases/tag/v1.0.0)**:
-  - **Windows**: `LoomGate_1.0.0_x64-setup.exe` (NSIS) or `LoomGate_1.0.0_x64_en-US.msi` (MSI)
-  - **macOS (Apple Silicon)**: `LoomGate_1.0.0_aarch64.dmg` (or `LoomGate_aarch64.app.tar.gz`)
-  - **Linux**: `LoomGate_1.0.0_amd64.AppImage`, `LoomGate_1.0.0_amd64.deb`, or `LoomGate-1.0.0-1.x86_64.rpm`
-  - Open **Channels & Routing** → click **+ Add Channel** (or **Scan Local Models** for Ollama/LM Studio/vLLM) → click **Test**.
-
-- **Docker Compose (Gateway + Built-in Web Console at `http://localhost:8787`)**:
+- **Package Managers (macOS & Windows)**:
+  - **macOS (Homebrew Cask — Apple Silicon)**:
+    ```bash
+    brew install --cask ./packaging/homebrew/loomgate.rb
+    ```
+  - **Windows (Scoop)**:
+    ```powershell
+    scoop install ./packaging/scoop/loomgate.json
+    ```
+  - **Windows (WinGet)**:
+    ```powershell
+    winget install --manifest ./packaging/winget/yangdw2024.LoomGate.yaml
+    ```
+- **Desktop Installers** — Download from **[GitHub Releases (`v2.0.0`)](https://github.com/yangdw2024/LoomGate/releases/tag/v2.0.0)**:
+  - **Windows**: `LoomGate_2.0.0_x64-setup.exe` (NSIS) or `LoomGate_2.0.0_x64_en-US.msi` (MSI)
+  - **macOS (Apple Silicon)**: `LoomGate_2.0.0_aarch64.dmg`
+  - **Linux**: `LoomGate_2.0.0_amd64.AppImage`, `LoomGate_2.0.0_amd64.deb`, or `LoomGate-2.0.0-1.x86_64.rpm`
+- **Docker Compose (Gateway + Web Console + Mobile/Tailscale Cockpit at `http://localhost:8787`)**:
   ```bash
   git clone https://github.com/yangdw2024/LoomGate.git
   cd LoomGate
   docker compose -f deploy/docker-compose.yml up -d
   ```
-
 - **From Source (Rust Daemon)**:
   ```bash
   cp config.example.toml config.local.toml   # Edit with your real base_url & api_key (gitignored)
   GATEWAY_CONFIG=config.local.toml cargo run -p gateway-daemon
   ```
 
+Open **Channels & Routing** → click **+ Add Channel** (or **Scan Local Models** for Ollama/LM Studio/vLLM) → click **Test**.
+
 ### Step 2: Connect Your Coding Agent (Copy-Paste)
 
-> **Tip**: In **LoomGate Desktop → Client Integrations**, Claude Code, Codex CLI, and Gemini CLI also support **one-click atomic config takeover** with automatic `.edge-gateway.bak` backup and lossless rollback. If you set an `api_key` in LoomGate, replace `local-loomgate` below with your key.
+> **Tip**: In **LoomGate Studio → Client Integrations**, **12 built-in agent profiles** are supported (including atomic `.edge-gateway.bak` takeover for Claude Code, Codex CLI, and Gemini CLI, plus setup wizards for DeepSeek Harness, Cursor, OpenCode, Claude Desktop, Aider, Cline/Roo Code, Cherry Studio, Trae, and Generic SDKs). Replace `local-loomgate` below with your configured `api_key` if enabled.
 
 #### Claude Code
 ```bash
@@ -111,7 +124,7 @@ claude
 ```
 *(PowerShell: `$env:ANTHROPIC_BASE_URL="http://127.0.0.1:8787"; $env:ANTHROPIC_AUTH_TOKEN="local-loomgate"; claude`)*
 
-#### Codex CLI
+#### Codex CLI (Chat Completions or Native `/v1/responses`)
 Add to `~/.codex/config.toml` (or click **Take Over** in LoomGate Studio):
 ```toml
 openai_base_url = "http://127.0.0.1:8787/v1"
@@ -131,80 +144,64 @@ gemini
 
 #### Cursor
 1. Open **Cursor Settings → Models → OpenAI API Key**.
-2. Enable **Override OpenAI Base URL** and set:
-   ```text
-   http://127.0.0.1:8787/v1
-   ```
+2. Enable **Override OpenAI Base URL** and set `http://127.0.0.1:8787/v1`.
 3. Set API Key to `local-loomgate` (or your configured LoomGate `api_key`).
+
+#### DeepSeek Harness Plugin (`plugins/dsh-loomgate/`)
+Zero-dependency ESM plugin exposing 5 native DSH tools (`loomgate_status`, `loomgate_switch_mode`, `loomgate_inspector`, `loomgate_fork_diff`, `loomgate_kill_switch`) and a status-bar savings capsule (`formatSavingsCapsule()`). See [`plugins/dsh-loomgate/README.md`](plugins/dsh-loomgate/README.md).
 
 #### Official npm CLI & TypeScript SDK (`loomgate`)
 ```bash
 npm install loomgate
 npx loomgate status
 npx loomgate local scan
+npx loomgate inspector 20
+npx loomgate bench --model claude-sonnet-4-20250514 --turns 6 --protocol anthropic
 npx loomgate savings 30
 npx loomgate sessions
 npx loomgate fork <step_id> gpt-4o
+npx loomgate eval-export --out evals.jsonl
 npx loomgate diff-export <orig_step_id> <fork_step_id>
 ```
 
 ---
 
+## Remote Emergency Kill-Switch & Team Governance
+
+- **Emergency Kill-Switch**: Toggle from the LoomGate Studio topbar (desktop or mobile/Tailscale view at `<= 768px`), `POST /api/emergency/kill-switch`, or `loomgate_kill_switch` in `dsh-loomgate`. All inference traffic pauses immediately with `503 emergency_kill_switch` (`X-Gateway-Middleware: emergency_kill_switch`).
+- **Team Budget Circuit Breakers**: Configure per-tenant `daily_budget_micros`, `monthly_budget_micros`, `max_tokens_per_request`, and `on_budget_exceeded` (`reject` → `402 DAILY_BUDGET_EXCEEDED`, or `downgrade` → explicit `X-Gateway-Budget-Downgrade` + `X-Gateway-Actual-Model`) via `cloud-control-plane` (in-memory or production **PostgreSQL + Redis Lua + ClickHouse**).
+
+---
+
 ## Benchmark & Cache Hit Proof (Reproducible Verification)
 
-LoomGate ships two reproducible test harnesses in `tests/` so you can verify sticky cache affinity, mid-stream stop-loss, cross-protocol fidelity, and real-upstream savings yourself.
+LoomGate `v2.0.0` is verified by **30/30** end-to-end conformance checks (`tests/conformance_suite.py`), **41/41** Rust workspace unit tests, and **8/8** `dsh-loomgate` unit tests.
 
-### 1. Automated 18/18 Conformance & Sticky-Routing Suite (Local Mock Cluster)
-Verifies deterministic routing invariants across a 4-channel cluster (Anthropic x2, OpenAI, Gemini) plus Cloud Control Plane:
-
+### 1. Automated 30/30 Conformance & Sticky-Routing Suite (Local Mock Cluster)
 ```bash
-# Build workspace binaries & Web Console static bundle
 cd apps/desktop && npm ci && npm run build && cd ../..
 cargo build -p gateway-daemon -p cloud-control-plane
-
-# Terminal 1: 4-channel mock upstream cluster (18081-18084)
-python3 tests/mock_upstream.py
-
-# Terminal 2: Optional cloud control plane (8790)
-./target/debug/cloud-control-plane
-
-# Terminal 3: LoomGate edge daemon with Web Console mounted (8787)
-GATEWAY_CONFIG=config.example.toml LOOMGATE_WEB_DIST=apps/desktop/dist ./target/debug/gateway-daemon
-
-# Terminal 4: Run all 18 conformance checks
+python3 tests/mock_upstream.py &
+./target/debug/cloud-control-plane &
+GATEWAY_CONFIG=config.example.toml LOOMGATE_WEB_DIST=apps/desktop/dist ./target/debug/gateway-daemon &
 python3 tests/conformance_suite.py
 ```
 
-Key verified invariants from `tests/conformance_suite.py`:
-- **Test 1 (Session Stickiness without `X-Session-Id`)**: 10-turn conversation pins to one channel from Turn 1 (`9/9` sticky hits, 100% affinity).
-- **Test 3 (Mid-Stream `Ctrl+C` Cancel Propagation)**: Aborts upstream TCP stream in `< 1s` (`aborted=1, completed=0`) and records `status=aborted_by_client` in SQLite WAL.
-- **Test 4 (4-Tier Error Governance)**: L1 in-place backoff retry, L2 cooldown failover, L3 quarantine + affinity unbind, L4 native 400 passthrough.
-- **Test 8 & 9 (3-Protocol Interop & `thought_signature` Sidecar Hydration)**: Anthropic ↔ OpenAI ↔ Gemini lossless translation + stripped `thoughtSignature` transparently restored on Turn 2.
-- **Test 15 & 16 (Local Auto-Discovery + Savings Aggregation)**: Detects mock Ollama + LM Studio in `< 400ms`, routes offline fallback cleanly, and aggregates cache-read & stop-loss USD savings.
+Covers: Turn-1 session stickiness without `X-Session-Id` (`9/9`), `< 1s` `Ctrl+C` cancel propagation, 4-tier error governance, 4-protocol interop (`/v1/messages`, `/v1/chat/completions`, `/v1/responses`, `/v1beta`) + `thought_signature` sidecar hydration, Live Traffic Inspector redaction, streaming Guardrail tool interception, `stdio` MCP subprocess bridge, Trajectory Studio 3.0 Edit & Replay + JSONL Eval export, Team Budget Circuit Breakers, and Emergency Kill-Switch.
 
-### 2. Live Upstream Cache Hit & Stop-Loss Benchmark (Fill with Your Real Run)
-Point `config.local.toml` at your real upstream account(s), start `gateway-daemon`, and run:
-
+### 2. Built-In A/B Cache-Stickiness & Live Upstream Benchmark
 ```bash
-# Start daemon with your local (gitignored) config
 GATEWAY_CONFIG=config.local.toml cargo run -p gateway-daemon
-
-# Run live multi-turn caching, tool calling & Ctrl+C stop-loss verification
-python3 tests/live_upstream_verify.py \
-  --anthropic-model claude-sonnet-4-20250514 \
-  --openai-model gpt-4o
-
-# Inspect 30-day local SQLite savings summary
+npx loomgate bench --model claude-sonnet-4-20250514 --turns 6 --protocol anthropic
+python3 tests/live_upstream_verify.py --anthropic-model claude-sonnet-4-20250514 --openai-model gpt-4o
 npx loomgate savings 30
 ```
 
 | Verified Run | Model / Cluster | Sticky Affinity | Tool Calling / Signature | `Ctrl+C` Stop-Loss | Observed Metrics |
 |---|---|---:|---|---|---|
-| **18/18 Conformance Cluster** (`tests/conformance_suite.py`) | 4-channel cluster (Anthropic x2, OpenAI, Gemini) | **9/9 (100% from Turn 1, no `X-Session-Id`)** | Stripped `thoughtSignature` restored on Turn 2 | `aborted=1, completed=0` (`< 1s` TCP abort) | 33 reqs, **42.2% avg cache hit**, `$0.03486` cache saved, local discovery **356–370 ms** |
+| **Conformance Cluster** (`tests/conformance_suite.py`) | 4-channel cluster (Anthropic x2, OpenAI, Gemini) | **9/9 (100% from Turn 1, no `X-Session-Id`)** | Stripped `thoughtSignature` restored on Turn 2 | `aborted=1, completed=0` (`< 1s` TCP abort) | 33 reqs, **42.2% avg cache hit**, `$0.03486` cache saved, local discovery **356–370 ms** |
 | **Live Upstream Run** (`tests/live_upstream_verify.py`) | `claude-sonnet-4-6` (Anthropic `/v1/messages`) | **2/2 (`X-Gateway-Sticky-Hit: true`)** | `tool_calls=1` round-trip passed | Persisted `aborted_by_client` (`$0.012` est. stop-loss) | 11,473 input / 371 output tokens; *note: upstream relay did not report provider KV cache counters* |
 | **Live Cross-Protocol Run** (`tests/live_upstream_verify.py`) | `gemini-3.8-flash` (Anthropic → Gemini native) | **`X-Gateway-Sticky-Hit: true`** | 820-byte `thoughtSignature` sidecar hydrated + `tool_use` round-trip | Persisted `aborted_by_client` | Zero schema loss across Anthropic → Gemini native translation |
-
-*(Run `python3 tests/live_upstream_verify.py` against direct Anthropic or OpenAI API keys to observe live provider-reported `cache_read_input_tokens` / `cached_tokens` in your local `Savings & Telemetry` tab.)*
 
 ---
 
@@ -221,10 +218,13 @@ npx loomgate savings 30
 
 ---
 
-## Extensions, Security & Contributing
+## Governance, Extensions & Contributing
 
-- **Extend LoomGate** (custom `~/.loomgate/client_profiles.toml`, custom Onion `Middleware` Trait, custom `ProtocolCodec` Trait): [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md)
-- **Privacy & Security Model** (local SQLite WAL invariant, split `api_key` / `admin_password`, `sessionStorage`-only Web Console auth, Guardrail redaction): [`SECURITY.md`](SECURITY.md)
+- **Security & Threat Model**: [`SECURITY.md`](SECURITY.md)
+- **Privacy Policy & Local-First Data Handling**: [`PRIVACY.md`](PRIVACY.md)
+- **Open-Core Licensing & Commercial SLAs**: [`COMMERCIAL.md`](COMMERCIAL.md)
+- **Extend LoomGate** (custom `client_profiles.toml`, Onion `Middleware`, `ProtocolCodec`): [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md)
+- **Roadmap**: [`docs/ROADMAP.md`](docs/ROADMAP.md)
 - **Contributing & Local Green Gates**: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - **Full Release History**: [`CHANGELOG.md`](CHANGELOG.md)
 

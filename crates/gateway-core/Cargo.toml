@@ -6,7 +6,9 @@ license.workspace = true
 description = "Tauri-embeddable AI Gateway kernel: Lossless Canonical IR, Zero-Buffer SSE FSM, Sticky P2C Router, 4-Tier Governance, SQLite WAL Trajectory Store, and Atomic CLI Takeover."
 
 [dependencies]
+base64.workspace = true
 bytes.workspace = true
+ed25519-dalek.workspace = true
 dashmap.workspace = true
 dirs.workspace = true
 futures-core.workspace = true

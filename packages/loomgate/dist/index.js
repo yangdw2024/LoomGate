@@ -345,6 +345,32 @@ export class LoomGateClient {
   clearInspector() {
     return this._mustOk("DELETE", "/api/inspector");
   }
+
+  license() {
+    return this._mustOk("GET", "/api/license");
+  }
+
+  activateLicense(licenseKey) {
+    return this._mustOk("POST", "/api/license/activate", { license_key: licenseKey });
+  }
+
+  clearLicense() {
+    return this._mustOk("DELETE", "/api/license");
+  }
+
+  async metrics() {
+    const headers = this._buildHeaders();
+    delete headers["Content-Type"];
+    const res = await this.fetchImpl(`${this.baseUrl}/metrics`, {
+      method: "GET",
+      headers,
+    });
+    const text = await res.text();
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`LoomGate HTTP ${res.status} on GET /metrics: ${text}`);
+    }
+    return text;
+  }
 }
 
 export default LoomGateClient;

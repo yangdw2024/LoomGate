@@ -11,6 +11,17 @@ const execFileAsync = promisify(execFile);
 test("LoomGateClient interacts with health, channels, 3 protocols, fork & cloud endpoints", async () => {
   const seen = [];
   const seenSessions = new Set();
+  let licenseState = {
+    active: false,
+    tier: "community",
+    license_id: null,
+    holder: null,
+    seats: 0,
+    expires_at_unix: null,
+    features: [],
+    source: "none",
+    error: null,
+  };
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
@@ -121,6 +132,54 @@ test("LoomGateClient interacts with health, channels, 3 protocols, fork & cloud 
               output_tokens: 20,
             },
           })
+        );
+      } else if (req.url === "/api/license" && req.method === "GET") {
+        res.end(JSON.stringify(licenseState));
+      } else if (req.url === "/api/license/activate" && req.method === "POST") {
+        const parsed = raw ? JSON.parse(raw) : {};
+        if (!parsed.license_key || parsed.license_key.includes("invalid")) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: "invalid license signature" }));
+          return;
+        }
+        licenseState = {
+          active: true,
+          tier: "team",
+          license_id: "lic_test_team_1",
+          holder: "LoomGate QA Team",
+          seats: 5,
+          expires_at_unix: 1893456000,
+          features: ["team_rbac", "prometheus_metrics"],
+          source: "api",
+          error: null,
+        };
+        res.end(JSON.stringify(licenseState));
+      } else if (req.url === "/api/license" && req.method === "DELETE") {
+        licenseState = {
+          active: false,
+          tier: "community",
+          license_id: null,
+          holder: null,
+          seats: 0,
+          expires_at_unix: null,
+          features: [],
+          source: "none",
+          error: null,
+        };
+        res.end(JSON.stringify(licenseState));
+      } else if (req.url === "/metrics" && req.method === "GET") {
+        res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+        res.end(
+          [
+            '# HELP loomgate_info LoomGate edge gateway build and routing mode info.',
+            '# TYPE loomgate_info gauge',
+            'loomgate_info{version="2.1.0",route_mode="lock"} 1',
+            '# HELP loomgate_requests_total Total inference requests recorded in local trajectory store.',
+            '# TYPE loomgate_requests_total counter',
+            'loomgate_requests_total 12',
+            `loomgate_license_active{tier="${licenseState.tier}"} ${licenseState.active ? 1 : 0}`,
+            "",
+          ].join("\n")
         );
       } else {
         res.statusCode = 404;
@@ -236,6 +295,64 @@ test("LoomGateClient interacts with health, channels, 3 protocols, fork & cloud 
     const cliBench = JSON.parse(benchOut);
     assert.equal(cliBench.treatment.sticky_hits, 3);
     assert.ok(cliBench.treatment.cache_read_tokens > cliBench.control.cache_read_tokens);
+
+    const licInitial = await client.license();
+    assert.equal(licInitial.active, false);
+    assert.equal(licInitial.tier, "community");
+
+    await assert.rejects(() => client.activateLicense("LG1.invalid.sig"), /HTTP 400/);
+
+    const licActivated = await client.activateLicense("LG1.valid_payload.valid_sig");
+    assert.equal(licActivated.active, true);
+    assert.equal(licActivated.tier, "team");
+    assert.equal(licActivated.seats, 5);
+
+    const promText = await client.metrics();
+    assert.equal(typeof promText, "string");
+    assert.ok(promText.includes('loomgate_info{version="2.1.0"'));
+    assert.ok(promText.includes('loomgate_license_active{tier="team"} 1'));
+
+    const licCleared = await client.clearLicense();
+    assert.equal(licCleared.active, false);
+    assert.equal(licCleared.tier, "community");
+
+    const { stdout: licCliActivateOut } = await execFileAsync(
+      process.execPath,
+      [cliPath, "license", "activate", "LG1.cli_payload.cli_sig"],
+      {
+        env: { ...process.env, LOOMGATE_URL: `http://127.0.0.1:${port}`, LOOMGATE_TOKEN: "lg_test_token" },
+      }
+    );
+    const licCliActivated = JSON.parse(licCliActivateOut);
+    assert.equal(licCliActivated.active, true);
+    assert.equal(licCliActivated.tier, "team");
+
+    const { stdout: metricsCliOut } = await execFileAsync(
+      process.execPath,
+      [cliPath, "metrics"],
+      {
+        env: { ...process.env, LOOMGATE_URL: `http://127.0.0.1:${port}`, LOOMGATE_TOKEN: "lg_test_token" },
+      }
+    );
+    assert.ok(metricsCliOut.includes('loomgate_license_active{tier="team"} 1'));
+
+    const { stdout: licCliClearOut } = await execFileAsync(
+      process.execPath,
+      [cliPath, "license", "clear"],
+      {
+        env: { ...process.env, LOOMGATE_URL: `http://127.0.0.1:${port}`, LOOMGATE_TOKEN: "lg_test_token" },
+      }
+    );
+    assert.equal(JSON.parse(licCliClearOut).tier, "community");
+
+    const { stdout: licCliStatusOut } = await execFileAsync(
+      process.execPath,
+      [cliPath, "license"],
+      {
+        env: { ...process.env, LOOMGATE_URL: `http://127.0.0.1:${port}`, LOOMGATE_TOKEN: "lg_test_token" },
+      }
+    );
+    assert.equal(JSON.parse(licCliStatusOut).active, false);
 
     assert.equal(seen[0].auth, "Bearer lg_test_token");
   } finally {

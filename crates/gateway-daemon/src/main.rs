@@ -87,6 +87,11 @@ struct KillSwitchRequest {
 }
 
 #[derive(Deserialize)]
+struct ActivateLicenseRequest {
+    license_key: String,
+}
+
+#[derive(Deserialize)]
 struct DiscoverLocalQuery {
     #[serde(default)]
     ports: Option<String>,
@@ -270,6 +275,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/clients/:id/takeover", post(takeover_client))
         .route("/api/clients/:id/restore", post(restore_client))
         .route("/api/auth/settings", get(get_auth_settings).post(set_auth_settings))
+        .route("/api/license", get(get_license).delete(delete_license))
+        .route("/api/license/activate", post(activate_license))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_admin_auth,
@@ -277,6 +284,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut app = Router::new()
         .route("/healthz", get(healthz))
+        .route("/metrics", get(prometheus_metrics))
         .route("/metrics/channels", get(channel_metrics))
         .route("/v1/messages", post(handle_anthropic))
         .route("/v1/messages/count_tokens", post(handle_anthropic_count_tokens))
@@ -295,7 +303,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         bind_addr = %bind_addr,
         db = %db_path,
         web_dist = ?web_dist,
-        "LoomGate local daemon listening (v2.0.0)"
+        "LoomGate local daemon listening (v2.1.0)"
     );
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -306,7 +314,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "kernel": "gateway-core",
         "bind_addr": state.bind_addr,
         "route_mode": match state.engine.active_route_mode() {
@@ -332,6 +340,46 @@ async fn api_status(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn get_kill_switch(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({ "active": state.engine.emergency_kill_switch_active() }))
+}
+
+async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        state.engine.render_prometheus_metrics(),
+    )
+}
+
+async fn get_license(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.engine.license_status())
+}
+
+async fn activate_license(
+    State(state): State<AppState>,
+    Json(req): Json<ActivateLicenseRequest>,
+) -> impl IntoResponse {
+    match state.engine.activate_license(&req.license_key) {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_license(State(state): State<AppState>) -> impl IntoResponse {
+    match state.engine.clear_license() {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
 }
 
 async fn set_kill_switch(

@@ -1,6 +1,6 @@
 cask "loomgate" do
   version "2.0.0"
-  sha256 :no_check # Replace with SHA-256 of LoomGate_2.0.0_aarch64.dmg after release
+  sha256 "60c442a4dad794139eb21c20c4d254de64dab0e5d4184b0abe7588c0ae35c285"
 
   url "https://github.com/yangdw2024/LoomGate/releases/download/v2.0.0/LoomGate_2.0.0_aarch64.dmg"
   name "LoomGate"

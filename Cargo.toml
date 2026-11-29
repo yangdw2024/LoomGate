@@ -8,15 +8,19 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 license = "MIT"
 authors = ["LoomGate Contributors"]
 
 [workspace.dependencies]
+argon2 = "0.5"
 axum = { version = "0.7", features = ["http1", "http2", "json", "tokio"] }
+base64 = "0.22"
 bytes = "1.7"
 dashmap = "6.1"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+hmac = "0.12"
 dirs = "5.0"
 futures-core = "0.3"
 futures-util = "0.3"

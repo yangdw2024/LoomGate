@@ -6,8 +6,11 @@ license.workspace = true
 description = "LoomGate Stage 3 Cloud Control Plane: Team Pool Governance, Two-Phase Atomic Reserve/Settle Billing (Redis Lua spec), and ClickHouse Desensitized Telemetry."
 
 [dependencies]
+argon2.workspace = true
 axum.workspace = true
+base64.workspace = true
 dashmap.workspace = true
+hmac.workspace = true
 gateway-core = { path = "../gateway-core" }
 redis = { version = "0.27", features = ["tokio-comp"] }
 reqwest.workspace = true

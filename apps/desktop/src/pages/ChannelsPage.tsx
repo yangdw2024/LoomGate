@@ -6,6 +6,7 @@ import {
   ChannelTestResult,
   CloudSessionStatus,
   DiscoveredLocalProvider,
+  LicenseStatus,
   gatewayClient,
 } from "../api/client";
 
@@ -32,10 +33,12 @@ export interface ChannelsPageProps {
   autostart: boolean;
   activeAuth: AuthSettings;
   cloudStatus: CloudSessionStatus | null;
+  licenseStatus: LicenseStatus | null;
   onRouteModeChange: (mode: "lock" | "stage_aware") => void;
   onAutostartChange: (enabled: boolean) => void;
   onActiveAuthChange: (auth: AuthSettings) => void;
   onCloudStatusChange: (status: CloudSessionStatus) => void;
+  onLicenseStatusChange: (status: LicenseStatus) => void;
   onRefresh: () => Promise<void>;
   onNotice: (msg: string) => void;
   onError: (err: unknown, prefix?: string) => void;
@@ -48,10 +51,12 @@ export default function ChannelsPage({
   autostart,
   activeAuth,
   cloudStatus,
+  licenseStatus,
   onRouteModeChange,
   onAutostartChange,
   onActiveAuthChange,
   onCloudStatusChange,
+  onLicenseStatusChange,
   onRefresh,
   onNotice,
   onError,
@@ -75,6 +80,9 @@ export default function ChannelsPage({
   const [cloudUrl, setCloudUrl] = useState("http://127.0.0.1:8790");
   const [cloudEmail, setCloudEmail] = useState("dev@loomgate.dev");
   const [cloudPassword, setCloudPassword] = useState("loomgate-dev-password");
+
+  const [licenseKeyInput, setLicenseKeyInput] = useState("");
+  const [licenseBusy, setLicenseBusy] = useState(false);
 
   useEffect(() => {
     setApiKeyInput(activeAuth.api_key ?? "");
@@ -294,6 +302,43 @@ export default function ChannelsPage({
       onNotice("Disconnected from Cloud Control Plane (running in local-only privacy mode).");
     } catch (e) {
       onError(e, "Cloud logout failed");
+    }
+  }
+
+  async function handleActivateLicense() {
+    const trimmed = licenseKeyInput.trim();
+    if (!trimmed) {
+      onError("Please enter a license key (LG1....).", "License activation failed");
+      return;
+    }
+    setLicenseBusy(true);
+    try {
+      const st = await gatewayClient.activateLicense(trimmed);
+      onLicenseStatusChange(st);
+      setLicenseKeyInput("");
+      await onRefresh();
+      const tierName = st.tier.charAt(0).toUpperCase() + st.tier.slice(1);
+      onNotice(
+        `Activated ${tierName} license${st.holder ? ` for ${st.holder}` : ""} (${st.seats} seat${st.seats === 1 ? "" : "s"}).`,
+      );
+    } catch (e) {
+      onError(e, "License activation failed");
+    } finally {
+      setLicenseBusy(false);
+    }
+  }
+
+  async function handleClearLicense() {
+    setLicenseBusy(true);
+    try {
+      const st = await gatewayClient.clearLicense();
+      onLicenseStatusChange(st);
+      await onRefresh();
+      onNotice("Cleared commercial license (reverted to Community Edition).");
+    } catch (e) {
+      onError(e, "Clear license failed");
+    } finally {
+      setLicenseBusy(false);
     }
   }
 
@@ -802,6 +847,85 @@ export default function ChannelsPage({
             </button>
           </div>
         )}
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ marginBottom: 10 }}>
+          <h3 style={{ margin: 0 }}>Commercial License &amp; Edition</h3>
+          <span className={`pill ${licenseStatus?.active ? "ok" : ""}`}>
+            {licenseStatus
+              ? `${licenseStatus.tier.charAt(0).toUpperCase() + licenseStatus.tier.slice(1)}${
+                  licenseStatus.active ? " · Active" : ""
+                }`
+              : "Community"}
+          </span>
+        </div>
+        <div style={{ color: "var(--muted)", fontSize: 13, marginBottom: 10 }}>
+          Tier:{" "}
+          <strong>
+            {licenseStatus
+              ? licenseStatus.tier.charAt(0).toUpperCase() + licenseStatus.tier.slice(1)
+              : "Community"}
+          </strong>
+          {licenseStatus?.active && (
+            <>
+              {" "}
+              · Holder: <strong>{licenseStatus.holder ?? "—"}</strong> · Seats:{" "}
+              <strong>{licenseStatus.seats}</strong>
+              {licenseStatus.expires_at_unix !== null && (
+                <>
+                  {" "}
+                  · Expires:{" "}
+                  <strong>
+                    {new Date(licenseStatus.expires_at_unix * 1000).toLocaleDateString()}
+                  </strong>
+                </>
+              )}
+            </>
+          )}
+          {licenseStatus?.source && (
+            <>
+              {" "}
+              · Source: <code>{licenseStatus.source}</code>
+            </>
+          )}
+          {licenseStatus?.active && licenseStatus.features.length > 0 && (
+            <div style={{ marginTop: 4 }}>
+              Features: <code>{licenseStatus.features.join(", ")}</code>
+            </div>
+          )}
+          {licenseStatus?.error && (
+            <div style={{ marginTop: 4, color: "var(--warn)" }}>
+              License error: {licenseStatus.error}
+            </div>
+          )}
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <input
+            style={{ flex: 1, minWidth: 260, fontFamily: "monospace" }}
+            value={licenseKeyInput}
+            onChange={(e) => setLicenseKeyInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !licenseBusy) handleActivateLicense();
+            }}
+            placeholder="LG1.<payload>.<signature>"
+            disabled={licenseBusy}
+          />
+          <button
+            className="btn"
+            onClick={handleActivateLicense}
+            disabled={licenseBusy || !licenseKeyInput.trim()}
+          >
+            Activate License
+          </button>
+          <button
+            className="btn secondary"
+            onClick={handleClearLicense}
+            disabled={licenseBusy || (!licenseStatus?.active && !licenseStatus?.error)}
+          >
+            Clear
+          </button>
+        </div>
       </div>
     </>
   );

@@ -6,7 +6,9 @@ pub mod engine;
 pub mod error_gov;
 pub mod inspector;
 pub mod ir;
+pub mod license;
 pub mod local_discovery;
+pub mod metrics;
 pub mod middleware;
 pub mod router;
 pub mod signature_cache;
@@ -30,10 +32,15 @@ pub use engine::{
 pub use error_gov::ErrorTier;
 pub use inspector::{LiveTrafficInspector, TrafficInspectEntry, DEFAULT_INSPECTOR_CAPACITY};
 pub use ir::{CanonicalRequest, CanonicalStreamEvent, CanonicalUsage};
+pub use license::{
+    sign_license_with_key, verify_license_key, LicenseClaims, LicenseStatus, LicenseTier,
+    DEFAULT_LICENSE_PUBLIC_KEY_B64,
+};
 pub use local_discovery::{
     build_local_channel_config, discover_local_providers, DiscoveredLocalProvider, LocalProbeSpec,
     LocalProviderKind,
 };
+pub use metrics::{render_prometheus_metrics, PrometheusMetricsSnapshot};
 pub use middleware::{
     guardrail::StreamGuardrailChecker,
     mcp_bridge::{McpServerConfig, McpTransport},

@@ -181,6 +181,20 @@ export interface CloudSessionStatus {
   last_sync_ms: number | null;
 }
 
+export type LicenseTier = "community" | "pro" | "team" | "enterprise";
+
+export interface LicenseStatus {
+  active: boolean;
+  tier: LicenseTier;
+  license_id: string | null;
+  holder: string | null;
+  seats: number;
+  expires_at_unix: number | null;
+  features: string[];
+  source: string;
+  error: string | null;
+}
+
 export interface TrafficInspectEntry {
   request_id: string;
   ts_ms: number;
@@ -668,5 +682,28 @@ export const gatewayClient = {
       { active }
     );
     return Boolean(res?.active ?? active);
+  },
+
+  async getLicenseStatus(): Promise<LicenseStatus> {
+    if (isTauriRuntime()) {
+      return await invoke<LicenseStatus>("get_license_status");
+    }
+    return await httpJson<LicenseStatus>("GET", "/api/license");
+  },
+
+  async activateLicense(licenseKey: string): Promise<LicenseStatus> {
+    if (isTauriRuntime()) {
+      return await invoke<LicenseStatus>("activate_license", { licenseKey });
+    }
+    return await httpJson<LicenseStatus>("POST", "/api/license/activate", {
+      license_key: licenseKey,
+    });
+  },
+
+  async clearLicense(): Promise<LicenseStatus> {
+    if (isTauriRuntime()) {
+      return await invoke<LicenseStatus>("clear_license");
+    }
+    return await httpJson<LicenseStatus>("DELETE", "/api/license");
   },
 };

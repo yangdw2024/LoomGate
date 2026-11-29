@@ -145,6 +145,55 @@ impl BillingLedger {
         );
     }
 
+    /// Credits `amount_micros` to a tenant wallet (creating it if absent) and returns the updated snapshot.
+    pub fn credit_tenant(&self, tenant_id: &str, amount_micros: u64) -> BalanceSnapshot {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let wallet = g
+            .wallets
+            .entry(tenant_id.to_string())
+            .or_insert(TenantWallet {
+                available_micros: 0,
+                reserved_micros: 0,
+                total_settled_micros: 0,
+                daily_settled_micros: 0,
+                monthly_settled_micros: 0,
+            });
+        wallet.available_micros = wallet.available_micros.saturating_add(amount_micros);
+        let snap_avail = wallet.available_micros;
+        let snap_resv = wallet.reserved_micros;
+        let snap_total = wallet.total_settled_micros;
+        let snap_daily = wallet.daily_settled_micros;
+        let snap_monthly = wallet.monthly_settled_micros;
+        let ledger_count = g
+            .reservations
+            .values()
+            .filter(|r| r.tenant_id == tenant_id)
+            .count();
+        BalanceSnapshot {
+            tenant_id: tenant_id.to_string(),
+            available_micros: snap_avail,
+            reserved_micros: snap_resv,
+            total_settled_micros: snap_total,
+            daily_settled_micros: snap_daily,
+            monthly_settled_micros: snap_monthly,
+            ledger_count,
+        }
+    }
+
+    /// Returns aggregate (tenant_wallets, total_available_micros, total_reserved_micros, total_settled_micros).
+    pub fn aggregate_totals(&self) -> (usize, u64, u64, u64) {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut avail = 0u64;
+        let mut resv = 0u64;
+        let mut settled = 0u64;
+        for w in g.wallets.values() {
+            avail = avail.saturating_add(w.available_micros);
+            resv = resv.saturating_add(w.reserved_micros);
+            settled = settled.saturating_add(w.total_settled_micros);
+        }
+        (g.wallets.len(), avail, resv, settled)
+    }
+
     pub fn balance(&self, tenant_id: &str) -> Option<BalanceSnapshot> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let w = g.wallets.get(tenant_id)?;

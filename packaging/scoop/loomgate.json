@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/yangdw2024/LoomGate/releases/download/v2.0.0/LoomGate_2.0.0_x64-setup.exe",
-      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+      "hash": "e0b59d5714c2099d2329a02f0a0102a77ab7aa5243d7956be0f9c205883f1f77"
     }
   },
   "installer": {

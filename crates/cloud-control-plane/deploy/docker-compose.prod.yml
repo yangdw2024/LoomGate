@@ -1,0 +1,91 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-loomgate}
+      POSTGRES_USER: ${POSTGRES_USER:-loomgate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-loomgate} -d ${POSTGRES_DB:-loomgate}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set}"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${REDIS_PASSWORD} redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    restart: unless-stopped
+    volumes:
+      - ch_data:/var/lib/clickhouse
+      - ./clickhouse_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  cloud-control-plane:
+    image: ${CLOUD_IMAGE:-ghcr.io/loomgate/cloud-control-plane:2.0.0}
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      CLOUD_STORAGE_MODE: production
+      CLOUD_BIND_ADDR: 0.0.0.0:8790
+      CLOUD_DEV_SEED: ${CLOUD_DEV_SEED:-false}
+      CLOUD_JWT_SECRET: ${CLOUD_JWT_SECRET:?CLOUD_JWT_SECRET must be set}
+      CLOUD_WEBHOOK_SECRET: ${CLOUD_WEBHOOK_SECRET:?CLOUD_WEBHOOK_SECRET must be set}
+      DATABASE_URL: postgres://${POSTGRES_USER:-loomgate}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-loomgate}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_TABLE: ${CLICKHOUSE_TABLE:-sanitized_trajectories}
+    ports:
+      - "8790:8790"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8790/healthz | grep -q '"status":"ok"'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    restart: unless-stopped
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prom_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=30d"
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      cloud-control-plane:
+        condition: service_healthy
+
+volumes:
+  pg_data:
+  redis_data:
+  ch_data:
+  prom_data:

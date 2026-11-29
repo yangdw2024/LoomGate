@@ -4,13 +4,18 @@ use crate::config::{ChannelConfig, ConfigError, GatewayConfig, RouteMode, Upstre
 use crate::error_gov::{classify_upstream_error, ErrorTier};
 use crate::inspector::{LiveTrafficInspector, TrafficInspectEntry};
 use crate::ir::{CanonicalRequest, CanonicalStreamEvent, CanonicalUsage, ContentPart};
+use crate::license::{
+    current_unix_secs, evaluate_license_status, resolve_verifying_key, verify_license_key,
+    LicenseStatus,
+};
 use crate::local_discovery::{build_local_channel_config, DiscoveredLocalProvider};
+use crate::metrics::{render_prometheus_metrics as render_prom_metrics, PrometheusMetricsSnapshot};
 use crate::middleware::guardrail::GuardrailMiddleware;
 use crate::middleware::ingress::IngressRateLimitMiddleware;
 use crate::middleware::mcp_bridge::McpBridgeMiddleware;
 use crate::middleware::memory::ContextMemoryMiddleware;
 use crate::middleware::{MiddlewareContext, MiddlewarePipeline};
-use crate::router::{ChannelRuntime, ChannelSnapshot, StickyP2cRouter};
+use crate::router::{ChannelHealth, ChannelRuntime, ChannelSnapshot, StickyP2cRouter};
 use crate::signature_cache::SignatureCache;
 use crate::sse_fsm::{CancelPropagatingStream, SseFrameParser, StreamMetrics};
 use crate::trajectory::{
@@ -288,6 +293,8 @@ pub struct GatewayEngine {
     admin_password: RwLock<Option<String>>,
     /// Optional target path (typically `config.local.toml`) for atomic persistence of runtime GUI edits.
     persist_config_path: RwLock<Option<PathBuf>>,
+    /// Active commercial license key & its origin ("sqlite_kv" | "env"), if configured.
+    license_key: RwLock<Option<(String, String)>>,
     http: Client,
 }
 
@@ -353,6 +360,16 @@ impl GatewayEngine {
 
         let cloud = Arc::new(CloudSyncClient::new(http.clone()));
         let inspector = Arc::new(LiveTrafficInspector::default());
+        let initial_license = match trajectory.get_kv("commercial_license_key") {
+            Ok(Some(k)) if !k.trim().is_empty() => {
+                Some((k.trim().to_string(), "sqlite_kv".to_string()))
+            }
+            _ => std::env::var("LOOMGATE_LICENSE_KEY")
+                .ok()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+                .map(|k| (k, "env".to_string())),
+        };
 
         Ok(Self {
             config,
@@ -371,6 +388,7 @@ impl GatewayEngine {
             api_key: RwLock::new(initial_api_key),
             admin_password: RwLock::new(initial_admin_password),
             persist_config_path: RwLock::new(None),
+            license_key: RwLock::new(initial_license),
             http,
         })
     }
@@ -807,6 +825,72 @@ impl GatewayEngine {
 
     pub fn clear_traffic(&self) {
         self.inspector.clear();
+    }
+
+    pub fn license_status(&self) -> LicenseStatus {
+        let guard = self.license_key.read().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some((key, source)) => evaluate_license_status(Some(key), source, current_unix_secs()),
+            None => LicenseStatus::community("none", None),
+        }
+    }
+
+    pub fn activate_license(&self, key: &str) -> Result<LicenseStatus, String> {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return Err("license key cannot be empty".into());
+        }
+        let vk = resolve_verifying_key()?;
+        let _claims = verify_license_key(trimmed, &vk, current_unix_secs())?;
+        self.trajectory
+            .set_kv("commercial_license_key", trimmed)
+            .map_err(|e| format!("failed to persist license key: {e}"))?;
+        *self.license_key.write().unwrap_or_else(|e| e.into_inner()) =
+            Some((trimmed.to_string(), "sqlite_kv".to_string()));
+        Ok(self.license_status())
+    }
+
+    pub fn clear_license(&self) -> Result<LicenseStatus, String> {
+        self.trajectory
+            .delete_kv("commercial_license_key")
+            .map_err(|e| format!("failed to delete persisted license key: {e}"))?;
+        *self.license_key.write().unwrap_or_else(|e| e.into_inner()) = None;
+        Ok(self.license_status())
+    }
+
+    pub fn render_prometheus_metrics(&self) -> String {
+        let snapshots = self.router.snapshots();
+        let channels_total = snapshots.len();
+        let channels_healthy = snapshots
+            .iter()
+            .filter(|c| c.enabled && c.health == ChannelHealth::Healthy)
+            .count();
+        let savings = self.get_savings_summary(0).unwrap_or(SavingsSummary {
+            window_days: 0,
+            total_requests: 0,
+            completed_requests: 0,
+            aborted_by_client_count: 0,
+            sticky_hit_count: 0,
+            total_input_tokens: 0,
+            total_cache_read_tokens: 0,
+            total_output_tokens: 0,
+            avg_cache_hit_ratio: 0.0,
+            estimated_actual_cost_usd: 0.0,
+            estimated_cache_savings_usd: 0.0,
+            estimated_stop_loss_savings_usd: 0.0,
+            by_model: Vec::new(),
+        });
+        let license = self.license_status();
+        let snapshot = PrometheusMetricsSnapshot {
+            route_mode: self.active_route_mode(),
+            kill_switch_active: self.emergency_kill_switch_active(),
+            channels_total,
+            channels_healthy,
+            savings: &savings,
+            inspector_buffered_entries: self.inspector.len(),
+            license: &license,
+        };
+        render_prom_metrics(&snapshot)
     }
 
     pub fn active_route_mode(&self) -> RouteMode {
@@ -1801,5 +1885,40 @@ mod tests {
             CanonicalStreamEvent::ContentBlockStop { index: 0 }
         ));
         assert!(matches!(ev2[1], CanonicalStreamEvent::MessageStop { .. }));
+    }
+
+    #[test]
+    fn engine_loads_persisted_license_key_clears_it_and_renders_metrics() {
+        let store = Arc::new(TrajectoryStore::open_in_memory().unwrap());
+        store
+            .set_kv("commercial_license_key", "LG1.invalid.signature")
+            .unwrap();
+
+        let cfg = GatewayConfig {
+            server: Default::default(),
+            routing: Default::default(),
+            error_governance: Default::default(),
+            middleware: Default::default(),
+            model_pricing: Default::default(),
+            channels: Vec::new(),
+        };
+        let engine = GatewayEngine::with_trajectory_store(cfg, store).unwrap();
+        let status = engine.license_status();
+        assert!(!status.active);
+        assert_eq!(status.tier, crate::license::LicenseTier::Community);
+        assert_eq!(status.source, "sqlite_kv");
+        assert!(status.error.is_some());
+
+        assert!(engine.activate_license("LG1.bad.key").is_err());
+
+        let cleared = engine.clear_license().unwrap();
+        assert!(!cleared.active);
+        assert_eq!(cleared.source, "none");
+        assert!(cleared.error.is_none());
+
+        let prom = engine.render_prometheus_metrics();
+        assert!(prom.contains(r#"loomgate_info{version="2.1.0",route_mode="lock"} 1"#));
+        assert!(prom.contains(r#"loomgate_license_active{tier="community"} 0"#));
+        assert!(prom.contains("loomgate_kill_switch_active 0"));
     }
 }

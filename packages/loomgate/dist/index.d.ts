@@ -197,6 +197,20 @@ export interface TrafficInspectEntry {
   sse_events: string[];
 }
 
+export type LicenseTier = "community" | "pro" | "team" | "enterprise";
+
+export interface LicenseStatus {
+  active: boolean;
+  tier: LicenseTier;
+  license_id: string | null;
+  holder: string | null;
+  seats: number;
+  expires_at_unix: number | null;
+  features: string[];
+  source: string;
+  error: string | null;
+}
+
 export interface GatewayCallResult<T = unknown> {
   status: number;
   headers: Record<string, string>;
@@ -261,4 +275,12 @@ export class LoomGateClient {
   inspector(limit?: number): Promise<TrafficInspectEntry[]>;
   /** Clear the Live Traffic Inspector ring buffer. */
   clearInspector(): Promise<{ ok: boolean }>;
+  /** Query current commercial license status (Community by default). */
+  license(): Promise<LicenseStatus>;
+  /** Activate an Ed25519-signed LoomGate commercial license key (LG1.<payload>.<sig>). */
+  activateLicense(licenseKey: string): Promise<LicenseStatus>;
+  /** Clear the active commercial license and revert to Community tier. */
+  clearLicense(): Promise<LicenseStatus>;
+  /** Fetch Prometheus exposition metrics text from /metrics. */
+  metrics(): Promise<string>;
 }

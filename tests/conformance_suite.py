@@ -7,6 +7,8 @@ state via POST /__admin/reset so tests never pollute each other, and all 7 tests
 independently before reporting the final scorecard.
 """
 
+import hashlib
+import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -18,6 +20,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 GATEWAY = "http://127.0.0.1:8787"
 CLOUD_CONTROL_PLANE = "http://127.0.0.1:8790"
@@ -32,6 +35,36 @@ UPSTREAMS = {
 def http_json(method: str, url: str, payload: dict | None = None, headers: dict | None = None):
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    if headers:
+        for k, v in headers.items():
+            req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, dict(resp.headers), json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw)
+        except Exception:
+            body = {"raw": raw}
+        return e.code, dict(e.headers), body
+
+
+def http_text(url: str, headers: dict | None = None):
+    req = urllib.request.Request(url, method="GET")
+    if headers:
+        for k, v in headers.items():
+            req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, dict(resp.headers), resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read().decode("utf-8", errors="replace")
+
+
+def http_raw_post(url: str, raw_bytes: bytes, headers: dict | None = None):
+    req = urllib.request.Request(url, data=raw_bytes, method="POST")
     req.add_header("Content-Type", "application/json")
     if headers:
         for k, v in headers.items():
@@ -1459,7 +1492,7 @@ def test_27_team_daily_budget_circuit_breaker_reject_and_downgrade():
 def test_28_cloud_control_plane_v130_storage_health_and_privacy_gate():
     st_h, _, health = http_json("GET", f"{CLOUD_CONTROL_PLANE}/healthz")
     assert st_h == 200, f"cloud healthz failed: {st_h} {health}"
-    assert health.get("version") == "2.0.0", f"expected cloud version 2.0.0: {health}"
+    assert health.get("version") == "2.1.0", f"expected cloud version 2.1.0: {health}"
     assert "storage_mode" in health and "clickhouse_enabled" in health
 
     st_cp, _, cp_login = http_json(
@@ -1602,6 +1635,224 @@ try {
         http_json("POST", f"{GATEWAY}/api/route-mode", {"mode": "lock"})
 
 
+def test_31_ed25519_commercial_license_activation():
+    reset_all()
+    st_get, _, lic = http_json("GET", f"{GATEWAY}/api/license")
+    assert st_get == 200, f"GET /api/license failed: {st_get} {lic}"
+    assert lic.get("tier") == "community", f"expected default tier=community, got {lic}"
+    assert lic.get("active") is False, f"expected default active=False, got {lic}"
+
+    st_bad, _, bad_body = http_json(
+        "POST",
+        f"{GATEWAY}/api/license/activate",
+        {"license_key": "LG1.tampered_payload.invalid_signature"},
+    )
+    assert st_bad == 400, f"expected 400 for invalid license key, got {st_bad} {bad_body}"
+
+    test_key = os.environ.get("LOOMGATE_TEST_LICENSE_KEY", "").strip()
+    if test_key:
+        try:
+            st_ok, _, act = http_json(
+                "POST",
+                f"{GATEWAY}/api/license/activate",
+                {"license_key": test_key},
+            )
+            assert st_ok == 200, f"expected 200 activating test license key: {st_ok} {act}"
+            assert act.get("active") is True, f"expected active=True: {act}"
+            assert act.get("tier") == "team", f"expected tier=team: {act}"
+            assert act.get("seats", 0) >= 5, f"expected seats>=5: {act}"
+
+            st_m, _, prom_text = http_text(f"{GATEWAY}/metrics")
+            assert st_m == 200, f"GET /metrics failed: {st_m}"
+            assert 'loomgate_license_active{tier="team"} 1' in prom_text, (
+                'expected loomgate_license_active{tier="team"} 1 in /metrics'
+            )
+        finally:
+            st_del, _, cleared = http_json("DELETE", f"{GATEWAY}/api/license")
+            assert st_del == 200, f"DELETE /api/license failed: {st_del} {cleared}"
+            assert cleared.get("tier") == "community" and cleared.get("active") is False, (
+                f"expected community restored after DELETE /api/license: {cleared}"
+            )
+        return "community default + tampered=400 + LOOMGATE_TEST_LICENSE_KEY activated (team, seats>=5) + /metrics verified + cleared"
+
+    return "community default + tampered=400 verified (LOOMGATE_TEST_LICENSE_KEY not set)"
+
+
+def test_32_prometheus_metrics_endpoints():
+    reset_all()
+    st_gw, h_gw, gw_body = http_text(f"{GATEWAY}/metrics")
+    assert st_gw == 200, f"gateway /metrics failed: {st_gw} {gw_body[:200]}"
+    ct_gw = (get_header(h_gw, "Content-Type") or "").lower()
+    assert "text/plain" in ct_gw, f"expected text/plain Content-Type from gateway /metrics, got {ct_gw}"
+    for metric in (
+        "loomgate_info",
+        "loomgate_requests_total",
+        "loomgate_cache_hit_ratio",
+        "loomgate_kill_switch_active",
+    ):
+        assert metric in gw_body, f"gateway /metrics missing {metric}"
+
+    st_cp, h_cp, cp_body = http_text(f"{CLOUD_CONTROL_PLANE}/metrics")
+    assert st_cp == 200, f"cloud /metrics failed: {st_cp} {cp_body[:200]}"
+    ct_cp = (get_header(h_cp, "Content-Type") or "").lower()
+    assert "text/plain" in ct_cp, f"expected text/plain Content-Type from cloud /metrics, got {ct_cp}"
+    for metric in ("loomgate_cloud_up", "loomgate_cloud_tenants_total"):
+        assert metric in cp_body, f"cloud /metrics missing {metric}"
+
+    return "gateway :8787/metrics & cloud :8790/metrics Prometheus exposition verified"
+
+
+def test_33_cloud_register_and_rbac_enforcement():
+    uid = f"{int(time.time())}-{uuid.uuid4().hex[:6]}"
+    owner_email = f"owner-{uid}@loomgate-test.dev"
+    member_email = f"member-{uid}@loomgate-test.dev"
+    tenant_id = f"tenant-rbac-{uid}"
+    password = "LoomGate!Pass2026"
+
+    st_reg, _, reg = http_json(
+        "POST",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/auth/register",
+        {
+            "email": owner_email,
+            "password": password,
+            "tenant_id": tenant_id,
+            "tenant_name": "RBAC Conformance Org",
+        },
+    )
+    assert st_reg == 201, f"expected 201 on register, got {st_reg} {reg}"
+    assert reg.get("role") == "owner", f"expected owner role: {reg}"
+    assert reg.get("tenant_id") == tenant_id, f"expected tenant_id={tenant_id}: {reg}"
+    owner_token = reg.get("token")
+    assert owner_token, f"missing owner JWT token: {reg}"
+
+    st_dup, _, dup = http_json(
+        "POST",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/auth/register",
+        {"email": owner_email, "password": password},
+    )
+    assert st_dup == 409, f"expected 409 on duplicate registration, got {st_dup} {dup}"
+
+    st_add, _, added = http_json(
+        "POST",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/admin/members",
+        {"email": member_email, "password": password, "role": "member"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert st_add == 201, f"expected 201 adding member, got {st_add} {added}"
+    assert added.get("member", {}).get("role") == "member", f"expected member role: {added}"
+
+    st_login, _, mem_login = http_json(
+        "POST",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/auth/login",
+        {"email": member_email, "password": password},
+    )
+    assert st_login == 200, f"member login failed: {st_login} {mem_login}"
+    member_token = mem_login.get("token")
+    assert member_token and mem_login.get("role") == "member", f"unexpected member login: {mem_login}"
+
+    policy_patch = {
+        "max_tokens_per_request": 2048,
+        "on_budget_exceeded": "reject",
+        "default_route_mode": "lock",
+        "rpm_limit": 0,
+        "redact_secrets": True,
+        "redact_pii": True,
+        "blocked_tools": [],
+    }
+
+    st_forbid, _, forbid = http_json(
+        "PUT",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/admin/policy",
+        policy_patch,
+        headers={"Authorization": f"Bearer {member_token}"},
+    )
+    assert st_forbid == 403, f"expected 403 for member PUT /admin/policy, got {st_forbid} {forbid}"
+
+    st_owner_ok, _, owner_put = http_json(
+        "PUT",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/admin/policy",
+        policy_patch,
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert st_owner_ok == 200 and owner_put.get("ok") is True, (
+        f"expected 200 for owner PUT /admin/policy, got {st_owner_ok} {owner_put}"
+    )
+
+    return f"registered {tenant_id} (201), duplicate=409, member PUT /policy=403, owner=200"
+
+
+def test_34_cloud_signed_billing_webhook_idempotency():
+    uid = f"{int(time.time())}-{uuid.uuid4().hex[:6]}"
+    email = f"webhook-{uid}@loomgate-test.dev"
+    tenant_id = f"tenant-wh-{uid}"
+    password = "LoomGate!Pass2026"
+
+    st_reg, _, reg = http_json(
+        "POST",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/auth/register",
+        {"email": email, "password": password, "tenant_id": tenant_id},
+    )
+    assert st_reg == 201, f"failed to register webhook test tenant: {st_reg} {reg}"
+    token = reg["token"]
+    initial_micros = reg.get("balance", {}).get("available_micros", 0)
+
+    event_id = f"evt_topup_{uid}"
+    payload = {
+        "event_id": event_id,
+        "event_type": "topup.succeeded",
+        "tenant_id": tenant_id,
+        "credit_micros": 5000000,
+    }
+    raw_body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+    st_bad, _, bad_res = http_raw_post(
+        f"{CLOUD_CONTROL_PLANE}/api/v1/billing/webhook",
+        raw_body,
+        headers={"X-LoomGate-Signature": "sha256=" + ("0" * 64)},
+    )
+    assert st_bad == 401, f"expected 401 on invalid webhook signature, got {st_bad} {bad_res}"
+
+    secret = (os.environ.get("CLOUD_WEBHOOK_SECRET") or "loomgate-dev-webhook-secret").encode("utf-8")
+    sig = "sha256=" + hmac.new(secret, raw_body, hashlib.sha256).hexdigest()
+
+    st_ok1, _, wh1 = http_raw_post(
+        f"{CLOUD_CONTROL_PLANE}/api/v1/billing/webhook",
+        raw_body,
+        headers={"X-LoomGate-Signature": sig},
+    )
+    assert st_ok1 == 200, f"expected 200 on valid webhook, got {st_ok1} {wh1}"
+    assert wh1.get("ok") is True and wh1.get("deduplicated") is False, f"expected applied webhook: {wh1}"
+    after_first = wh1.get("balance", {}).get("available_micros")
+    assert after_first == initial_micros + 5000000, (
+        f"expected balance {initial_micros + 5000000}, got {after_first}: {wh1}"
+    )
+
+    st_ok2, _, wh2 = http_raw_post(
+        f"{CLOUD_CONTROL_PLANE}/api/v1/billing/webhook",
+        raw_body,
+        headers={"X-LoomGate-Signature": sig},
+    )
+    assert st_ok2 == 200, f"expected 200 on duplicate webhook replay, got {st_ok2} {wh2}"
+    assert wh2.get("ok") is True and wh2.get("deduplicated") is True, (
+        f"expected deduplicated=True on replay: {wh2}"
+    )
+    after_replay = wh2.get("balance", {}).get("available_micros")
+    assert after_replay == after_first, (
+        f"double-credit detected on replay! first={after_first}, replay={after_replay}"
+    )
+
+    st_bal, _, bal = http_json(
+        "GET",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/billing/balance",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert st_bal == 200 and bal.get("available_micros") == initial_micros + 5000000, (
+        f"unexpected final balance: {st_bal} {bal}"
+    )
+
+    return f"bad_sig=401, applied +5000000 micros (bal={after_first}), replay deduplicated=True (no double-credit)"
+
+
 if __name__ == "__main__":
     tests = [
         ("1. Session Stickiness (no X-Session-Id)", test_1_session_stickiness_without_session_id),
@@ -1634,6 +1885,10 @@ if __name__ == "__main__":
         ("28. v1.3.0 Cloud Storage Health & Raw-Prompt Privacy Rejection", test_28_cloud_control_plane_v130_storage_health_and_privacy_gate),
         ("29. v2.0.0 Emergency Kill-Switch Pause & Resume", test_29_emergency_kill_switch_pause_and_resume),
         ("30. v2.0.0 DSH LoomGate Plugin E2E", test_30_dsh_loomgate_plugin_e2e),
+        ("31. v2.1.0 Ed25519 Commercial License Activation", test_31_ed25519_commercial_license_activation),
+        ("32. v2.1.0 Prometheus /metrics Endpoints (:8787 & :8790)", test_32_prometheus_metrics_endpoints),
+        ("33. v2.1.0 Cloud Self-Serve Register & RBAC Enforcement", test_33_cloud_register_and_rbac_enforcement),
+        ("34. v2.1.0 Cloud Signed Billing Webhook & Idempotency", test_34_cloud_signed_billing_webhook_idempotency),
     ]
     failed = 0
     for name, fn in tests:

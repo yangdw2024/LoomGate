@@ -21,6 +21,6 @@ Scope: user
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/yangdw2024/LoomGate/releases/download/v2.0.0/LoomGate_2.0.0_x64_en-US.msi
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSha256: C09F4BA1FAD552F1D450337BA30E4948FDA8515847D447E1D5919EE631A81BB9
 ManifestType: singleton
 ManifestVersion: 1.6.0

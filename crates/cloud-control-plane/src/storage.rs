@@ -101,6 +101,22 @@ impl RedisLuaBilling {
             .await
     }
 
+    pub async fn credit(&self, tenant_id: &str, amount_micros: u64) -> Result<u64, String> {
+        let mut conn = self
+            .client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| format!("redis connection failed: {e}"))?;
+        let avail_key = format!("billing:avail:{tenant_id}");
+        let next: i64 = redis::cmd("INCRBY")
+            .arg(&avail_key)
+            .arg(amount_micros)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| format!("redis INCRBY failed: {e}"))?;
+        Ok(next.max(0) as u64)
+    }
+
     async fn exec_op(
         &self,
         tenant_id: &str,

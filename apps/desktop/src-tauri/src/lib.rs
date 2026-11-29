@@ -11,8 +11,8 @@ use gateway_core::{
     CliIntegrationStatus, CliTakeoverManager, CliTool, ClientProfileStatus, CloudSessionStatus,
     DiscoveredLocalProvider, EditReplayRequest, EvalExportResult, ForkDiffExport, ForkDiffResult,
     GatewayConfig, GatewayEngine,
-    GatewayError, GatewayResponse, RouteMode, SavingsSummary, SessionSummary, TrafficInspectEntry,
-    TrajectoryStep, UpstreamProtocol,
+    GatewayError, GatewayResponse, LicenseStatus, RouteMode, SavingsSummary, SessionSummary,
+    TrafficInspectEntry, TrajectoryStep, UpstreamProtocol,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -233,6 +233,21 @@ async fn cloud_sync(state: TauriState<'_, DesktopState>) -> Result<CloudSessionS
 fn cloud_logout(state: TauriState<'_, DesktopState>) -> CloudSessionStatus {
     state.engine.cloud_logout();
     state.engine.cloud_status()
+}
+
+#[tauri::command]
+fn get_license_status(state: TauriState<'_, DesktopState>) -> LicenseStatus {
+    state.engine.license_status()
+}
+
+#[tauri::command]
+fn activate_license(state: TauriState<'_, DesktopState>, license_key: String) -> Result<LicenseStatus, String> {
+    state.engine.activate_license(&license_key)
+}
+
+#[tauri::command]
+fn clear_license(state: TauriState<'_, DesktopState>) -> Result<LicenseStatus, String> {
+    state.engine.clear_license()
 }
 
 #[tauri::command]
@@ -854,6 +869,9 @@ pub fn run() {
             set_route_mode,
             get_local_auth_token,
             set_local_auth_token,
+            get_license_status,
+            activate_license,
+            clear_license,
             get_emergency_kill_switch,
             set_emergency_kill_switch,
             get_auth_settings,

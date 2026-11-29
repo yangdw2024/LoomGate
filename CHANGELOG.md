@@ -2,6 +2,25 @@
 
 All notable changes to **LoomGate** are documented in this file.
 
+## [2.1.0] - 2026-11-29
+
+### Added — Commercial & Industrial Hardening
+- **Ed25519 Offline-Verifiable Commercial Licensing (`crates/gateway-core/src/license.rs`)**:
+  - Added `LG1.<claims>.<sig>` Ed25519 signature + expiry verification (desktop/edge embeds verifying public key only; runtime override via `LOOMGATE_LICENSE_PUBLIC_KEY`), persisted in SQLite `gateway_kv`.
+  - Exposed `GET /api/license`, `POST /api/license/activate`, `DELETE /api/license`, Tauri IPC commands, `loomgate license` CLI/SDK, and topbar edition pill + **Commercial License & Edition** activation card in LoomGate Studio.
+- **Cloud Control Plane Production Auth, RBAC & Billing Webhooks (`crates/cloud-control-plane/src/auth.rs`)**:
+  - Replaced plaintext in-memory passwords/sessions with **Argon2id** salted password hashing and stateless **HMAC-SHA256** `lgc1` tokens.
+  - Added production fail-closed guard (`CLOUD_STORAGE_MODE=production` requires `CLOUD_JWT_SECRET` and disables default `dev@loomgate.dev` seeding unless `CLOUD_DEV_SEED=true`).
+  - Added self-serve `POST /api/v1/auth/register`, RBAC `GET/POST /api/v1/admin/members`, and HMAC-verified idempotent `POST /api/v1/billing/webhook` for automated balance top-ups and plan upgrades.
+- **Industrial Observability & Production Deployment Stack**:
+  - Added standard Prometheus `GET /metrics` exposition on both `gateway-daemon` (`:8787/metrics`) and `cloud-control-plane` (`:8790/metrics`).
+  - Added `crates/cloud-control-plane/deploy/docker-compose.prod.yml`, `prometheus.yml`, `.env.production.example`, and expanded `postgres_schema.sql` (`openai_responses`, `billing_webhooks_seen`, `licenses`, `audit_logs`).
+- **Desktop Security, Packaging Checksums & Governance Docs**:
+  - Replaced `csp: null` in `apps/desktop/src-tauri/tauri.conf.json` with a strict production CSP policy.
+  - Backfilled verified `v2.0.0` SHA-256 checksums into Homebrew Cask, Scoop, and WinGet manifests and added `scripts/update_packaging_hashes.py`.
+  - Added `SECURITY.md`, `PRIVACY.md`, `COMMERCIAL.md`, synced bilingual `README.md` / `README_ZH.md`, and added `tests/load_stress.py` concurrent stress harness.
+- Expanded test coverage to **54 Rust unit tests**, **8 DSH plugin tests**, and **34/34 end-to-end conformance tests**.
+
 ## [2.0.0] - 2026-11-29
 
 ### Highlights — Ecosystem Distribution & DeepSeek Harness Integration

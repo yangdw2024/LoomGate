@@ -56,7 +56,7 @@ jobs:
       - name: Build daemon & cloud control plane for conformance suite
         run: cargo build -p gateway-daemon -p cloud-control-plane
 
-      - name: Run 30/30 End-to-End Conformance Suite
+      - name: Run 34/34 End-to-End Conformance Suite
         run: |
           python3 - <<'PY'
           import os, subprocess, sys, time, urllib.request
@@ -88,7 +88,7 @@ jobs:
                           time.sleep(0.25)
                   if not ok:
                       raise SystemExit(f"TIMEOUT waiting for {url}")
-              res = subprocess.run([sys.executable, "tests/conformance_suite.py"])
+              res = subprocess.run([sys.executable, "tests/conformance_suite.py"], env=env)
               sys.exit(res.returncode)
           finally:
               for p in (daemon, cloud, mock):

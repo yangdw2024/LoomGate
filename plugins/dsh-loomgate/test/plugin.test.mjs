@@ -153,7 +153,7 @@ describe("dsh-loomgate plugin", () => {
   it("exposes manifest metadata and all 5 tools", () => {
     const plugin = createLoomGatePlugin({ baseUrl, adminPassword: ADMIN_PASSWORD });
     assert.equal(manifest.id, "dsh-loomgate");
-    assert.equal(manifest.version, "2.0.0");
+    assert.equal(manifest.version, "2.1.0");
     const names = plugin.listTools().map((t) => t.name);
     assert.deepEqual(names, [
       "loomgate_status",

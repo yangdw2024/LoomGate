@@ -552,11 +552,45 @@ impl TrajectoryStore {
                 ON trajectory_steps(session_id, turn_index, created_at_ms);
             CREATE INDEX IF NOT EXISTS idx_traj_parent
                 ON trajectory_steps(parent_step_id);
+
+            CREATE TABLE IF NOT EXISTS gateway_kv (
+                k TEXT PRIMARY KEY,
+                v TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
             ",
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    pub fn get_kv(&self, key: &str) -> Result<Option<String>, TrajectoryError> {
+        let conn = self.conn.lock().expect("trajectory mutex poisoned");
+        let mut stmt = conn.prepare("SELECT v FROM gateway_kv WHERE k = ?1")?;
+        let mut rows = stmt.query(params![key])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(row.get(0)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn set_kv(&self, key: &str, val: &str) -> Result<(), TrajectoryError> {
+        let conn = self.conn.lock().expect("trajectory mutex poisoned");
+        let now_ms = now_epoch_ms();
+        conn.execute(
+            "INSERT INTO gateway_kv (k, v, updated_at_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at_ms = excluded.updated_at_ms",
+            params![key, val, now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_kv(&self, key: &str) -> Result<(), TrajectoryError> {
+        let conn = self.conn.lock().expect("trajectory mutex poisoned");
+        conn.execute("DELETE FROM gateway_kv WHERE k = ?1", params![key])?;
+        Ok(())
     }
 
     pub fn next_turn_index(&self, session_id: &str) -> Result<i64, TrajectoryError> {
@@ -1165,5 +1199,26 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&exp.jsonl).unwrap();
         assert_eq!(parsed["id"], "eval_1");
         assert_eq!(parsed["model"], "gpt-4o");
+    }
+
+    #[test]
+    fn gateway_kv_get_set_update_and_delete() {
+        let store = TrajectoryStore::open_in_memory().unwrap();
+        assert_eq!(store.get_kv("commercial_license_key").unwrap(), None);
+
+        store.set_kv("commercial_license_key", "LG1.abc.def").unwrap();
+        assert_eq!(
+            store.get_kv("commercial_license_key").unwrap().as_deref(),
+            Some("LG1.abc.def")
+        );
+
+        store.set_kv("commercial_license_key", "LG1.updated.sig").unwrap();
+        assert_eq!(
+            store.get_kv("commercial_license_key").unwrap().as_deref(),
+            Some("LG1.updated.sig")
+        );
+
+        store.delete_kv("commercial_license_key").unwrap();
+        assert_eq!(store.get_kv("commercial_license_key").unwrap(), None);
     }
 }

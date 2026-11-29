@@ -2,7 +2,7 @@
 import { LoomGateClient } from "../dist/index.js";
 
 function usage() {
-  console.log(`LoomGate CLI v2.0.0 — Edge-Cloud Hybrid Microkernel AI Gateway
+  console.log(`LoomGate CLI v2.1.0 — Edge-Cloud Hybrid Microkernel AI Gateway
 
 Usage:
   loomgate status                                Show health, channels, middleware & cloud status
@@ -22,6 +22,8 @@ Usage:
   loomgate cloud login <url> <email> <password>  Sign in to Cloud Control Plane & sync team pool
   loomgate cloud sync                            Refresh team channel pool from Cloud Control Plane
   loomgate cloud logout                          Disconnect from Cloud Control Plane
+  loomgate license [activate <key>|clear]        Show, activate, or clear commercial Ed25519 license
+  loomgate metrics                               Fetch Prometheus metrics (/metrics)
 
 Environment:
   LOOMGATE_URL    Gateway base URL (default: http://127.0.0.1:8787)
@@ -136,6 +138,15 @@ async function main() {
       console.log(JSON.stringify(await client.cloudSync(), null, 2));
     } else if (cmd === "cloud" && sub === "logout") {
       console.log(JSON.stringify(await client.cloudLogout(), null, 2));
+    } else if (cmd === "license" && (!sub || sub === "status")) {
+      console.log(JSON.stringify(await client.license(), null, 2));
+    } else if (cmd === "license" && sub === "activate" && a1) {
+      console.log(JSON.stringify(await client.activateLicense(a1), null, 2));
+    } else if (cmd === "license" && sub === "clear") {
+      console.log(JSON.stringify(await client.clearLicense(), null, 2));
+    } else if (cmd === "metrics") {
+      const text = await client.metrics();
+      process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
     } else {
       console.error(`Unknown or incomplete command: ${args.join(" ")}`);
       usage();

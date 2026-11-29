@@ -6,6 +6,7 @@ import {
   ChannelSnapshot,
   ClientProfileStatus,
   CloudSessionStatus,
+  LicenseStatus,
   SavingsSummary,
   SessionSummary,
   TrafficInspectEntry,
@@ -47,6 +48,7 @@ export default function App() {
     admin_password: null,
   });
   const [cloudStatus, setCloudStatus] = useState<CloudSessionStatus | null>(null);
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
 
   const [killSwitchActive, setKillSwitchActive] = useState<boolean>(false);
   const [killSwitchBusy, setKillSwitchBusy] = useState<boolean>(false);
@@ -71,10 +73,11 @@ export default function App() {
       setRouteMode(status.route_mode);
       setChannels(status.channels);
 
-      const [cfgList, profList, cloud, sessList, sav, traffic, killSwitch] = await Promise.all([
+      const [cfgList, profList, cloud, lic, sessList, sav, traffic, killSwitch] = await Promise.all([
         gatewayClient.listChannelConfigs(),
         gatewayClient.listClientProfiles(),
         gatewayClient.getCloudStatus(),
+        gatewayClient.getLicenseStatus(),
         gatewayClient.listSessions(),
         gatewayClient.getSavingsSummary(savingsDays),
         gatewayClient.listTrafficInspector(50),
@@ -84,6 +87,7 @@ export default function App() {
       setChannelConfigs(cfgList);
       setProfiles(profList);
       setCloudStatus(cloud);
+      setLicenseStatus(lic);
       setSessions(sessList);
       setSavings(sav);
       setTrafficEntries(traffic);
@@ -189,6 +193,18 @@ export default function App() {
           <span className="pill ok">{bindAddr}</span>
           <span className="pill">{routeMode === "lock" ? "Lock Mode" : "Stage-Aware"}</span>
           <span className="pill">{isDesktop() ? "Desktop" : "Web Console"}</span>
+          <span
+            className={`pill ${licenseStatus?.active ? "ok" : ""}`}
+            title={
+              licenseStatus?.active && licenseStatus.holder
+                ? `${licenseStatus.tier.toUpperCase()} License · ${licenseStatus.holder}`
+                : "Community Edition"
+            }
+          >
+            {licenseStatus
+              ? licenseStatus.tier.charAt(0).toUpperCase() + licenseStatus.tier.slice(1)
+              : "Community"}
+          </span>
           <button
             className={`btn killswitch-btn ${killSwitchActive ? "active" : "secondary"}`}
             onClick={handleToggleKillSwitch}
@@ -307,10 +323,12 @@ export default function App() {
             autostart={autostart}
             activeAuth={activeAuth}
             cloudStatus={cloudStatus}
+            licenseStatus={licenseStatus}
             onRouteModeChange={setRouteMode}
             onAutostartChange={setAutostart}
             onActiveAuthChange={setActiveAuth}
             onCloudStatusChange={setCloudStatus}
+            onLicenseStatusChange={setLicenseStatus}
             onRefresh={refreshAll}
             onNotice={setNotice}
             onError={handleApiError}
