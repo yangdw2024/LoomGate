@@ -1,0 +1,126 @@
+{
+  "id": "dsh-loomgate",
+  "name": "LoomGate AI Gateway",
+  "version": "2.0.0",
+  "description": "Control and observe a local LoomGate AI Gateway daemon directly from DeepSeek Harness.",
+  "entry": "src/index.mjs",
+  "runtime": "node-esm",
+  "minNodeVersion": "18.0.0",
+  "config": {
+    "baseUrl": {
+      "type": "string",
+      "default": "http://127.0.0.1:8787",
+      "description": "Base URL of the running LoomGate daemon."
+    },
+    "adminPassword": {
+      "type": "string",
+      "secret": true,
+      "description": "Optional admin password sent via the x-admin-password header."
+    }
+  },
+  "tools": [
+    {
+      "name": "loomgate_status",
+      "description": "Fetch LoomGate daemon health, active channels, routing mode, and Prompt Caching + stop-loss savings summary with a formatted DSH status bar capsule.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365,
+            "default": 30,
+            "description": "Lookback window in days for the savings summary."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "loomgate_switch_mode",
+      "description": "Switch LoomGate routing mode between 'lock' (KV-cache sticky pinning) and 'stage_aware' (cost-aware multi-stage routing).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": ["lock", "stage_aware"],
+            "description": "Target routing mode."
+          }
+        },
+        "required": ["mode"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "loomgate_inspector",
+      "description": "Inspect live LLM traffic captured by LoomGate: list recent entries, retrieve a single request by ID, or clear the ring buffer.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["list", "get", "clear"],
+            "default": "list",
+            "description": "Inspector operation to execute."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 20,
+            "description": "Maximum number of entries to return when action is 'list'."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Specific request ID to inspect when action is 'get'."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "loomgate_fork_diff",
+      "description": "Fork a recorded trajectory step onto another target model to compare TTFT, KV-cache hit rate, token usage, and response diff.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "step_id": {
+            "type": "string",
+            "description": "Original trajectory step ID to fork."
+          },
+          "target_model": {
+            "type": "string",
+            "description": "Target model identifier to replay the step against."
+          },
+          "export_markdown": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, also export a Guardrail-redacted Markdown diff report."
+          },
+          "redact_secrets": {
+            "type": "boolean",
+            "default": true,
+            "description": "Whether to redact detected secrets in the exported Markdown diff."
+          }
+        },
+        "required": ["step_id", "target_model"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "loomgate_kill_switch",
+      "description": "Query or toggle the LoomGate emergency kill switch to immediately halt or resume upstream LLM requests.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "Set to true to engage the kill switch, false to disarm it, or omit to query current state."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}

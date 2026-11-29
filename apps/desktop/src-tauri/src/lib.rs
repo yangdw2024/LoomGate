@@ -236,6 +236,17 @@ fn cloud_logout(state: TauriState<'_, DesktopState>) -> CloudSessionStatus {
 }
 
 #[tauri::command]
+fn get_emergency_kill_switch(state: TauriState<'_, DesktopState>) -> bool {
+    state.engine.emergency_kill_switch_active()
+}
+
+#[tauri::command]
+fn set_emergency_kill_switch(state: TauriState<'_, DesktopState>, active: bool) -> bool {
+    state.engine.set_emergency_kill_switch(active);
+    state.engine.emergency_kill_switch_active()
+}
+
+#[tauri::command]
 fn get_auth_settings(state: TauriState<'_, DesktopState>) -> AuthSettings {
     state.engine.auth_settings()
 }
@@ -843,6 +854,8 @@ pub fn run() {
             set_route_mode,
             get_local_auth_token,
             set_local_auth_token,
+            get_emergency_kill_switch,
+            set_emergency_kill_switch,
             get_auth_settings,
             set_auth_settings,
             list_channel_configs,

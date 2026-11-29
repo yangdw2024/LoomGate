@@ -56,7 +56,7 @@ jobs:
       - name: Build daemon & cloud control plane for conformance suite
         run: cargo build -p gateway-daemon -p cloud-control-plane
 
-      - name: Run 28/28 End-to-End Conformance Suite
+      - name: Run 30/30 End-to-End Conformance Suite
         run: |
           python3 - <<'PY'
           import os, subprocess, sys, time, urllib.request
@@ -123,3 +123,7 @@ jobs:
           npm test
           node bin/loomgate.mjs --help
           npm pack --dry-run
+
+      - name: Test official dsh-loomgate DeepSeek Harness plugin
+        working-directory: plugins/dsh-loomgate
+        run: npm test

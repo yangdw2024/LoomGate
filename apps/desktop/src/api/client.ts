@@ -649,4 +649,24 @@ export const gatewayClient = {
     const res = await httpJson<{ ok?: boolean }>("DELETE", "/api/inspector");
     return Boolean(res?.ok ?? true);
   },
+
+  async getEmergencyKillSwitch(): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return await invoke<boolean>("get_emergency_kill_switch");
+    }
+    const res = await httpJson<{ active?: boolean }>("GET", "/api/emergency/kill-switch");
+    return Boolean(res?.active);
+  },
+
+  async setEmergencyKillSwitch(active: boolean): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return await invoke<boolean>("set_emergency_kill_switch", { active });
+    }
+    const res = await httpJson<{ ok?: boolean; active?: boolean }>(
+      "POST",
+      "/api/emergency/kill-switch",
+      { active }
+    );
+    return Boolean(res?.active ?? active);
+  },
 };

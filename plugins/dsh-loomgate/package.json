@@ -1,0 +1,30 @@
+{
+  "name": "dsh-loomgate",
+  "version": "2.0.0",
+  "description": "Official DeepSeek Harness (DSH) plugin for LoomGate AI Gateway",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "dsh-plugin.json",
+    "src/",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/plugin.test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "loomgate",
+    "ai-gateway",
+    "prompt-caching"
+  ],
+  "license": "MIT",
+  "dependencies": {}
+}

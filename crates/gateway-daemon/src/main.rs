@@ -82,6 +82,11 @@ struct ToggleChannelRequest {
 }
 
 #[derive(Deserialize)]
+struct KillSwitchRequest {
+    active: bool,
+}
+
+#[derive(Deserialize)]
 struct DiscoverLocalQuery {
     #[serde(default)]
     ports: Option<String>,
@@ -239,6 +244,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/__admin/reset", post(admin_reset))
         .route("/api/status", get(api_status))
         .route("/api/route-mode", post(set_route_mode))
+        .route("/api/emergency/kill-switch", get(get_kill_switch).post(set_kill_switch))
         .route("/api/sessions", get(list_sessions))
         .route("/api/sessions/export-eval", get(export_eval_jsonl))
         .route("/api/sessions/:session_id/steps", get(get_session_steps))
@@ -289,7 +295,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         bind_addr = %bind_addr,
         db = %db_path,
         web_dist = ?web_dist,
-        "LoomGate local daemon listening (v1.3.0)"
+        "LoomGate local daemon listening (v2.0.0)"
     );
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -300,7 +306,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "version": "1.3.0",
+        "version": "2.0.0",
         "kernel": "gateway-core",
         "bind_addr": state.bind_addr,
         "route_mode": match state.engine.active_route_mode() {
@@ -309,6 +315,7 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
         },
         "admin_auth_required": state.engine.auth_settings().admin_password.is_some(),
         "web_console_enabled": state.web_dist.is_some(),
+        "kill_switch_active": state.engine.emergency_kill_switch_active(),
     }))
 }
 
@@ -321,6 +328,18 @@ async fn api_status(State(state): State<AppState>) -> impl IntoResponse {
         },
         "channels": state.engine.channel_snapshots(),
     }))
+}
+
+async fn get_kill_switch(State(state): State<AppState>) -> impl IntoResponse {
+    Json(json!({ "active": state.engine.emergency_kill_switch_active() }))
+}
+
+async fn set_kill_switch(
+    State(state): State<AppState>,
+    Json(req): Json<KillSwitchRequest>,
+) -> impl IntoResponse {
+    state.engine.set_emergency_kill_switch(req.active);
+    Json(json!({ "ok": true, "active": state.engine.emergency_kill_switch_active() }))
 }
 
 async fn set_route_mode(

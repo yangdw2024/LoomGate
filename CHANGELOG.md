@@ -2,6 +2,18 @@
 
 All notable changes to **LoomGate** are documented in this file.
 
+## [2.0.0] - 2026-11-29
+
+### Highlights — Ecosystem Distribution & DeepSeek Harness Integration
+- **Official DeepSeek Harness Plugin (`plugins/dsh-loomgate/`)**:
+  - Zero-dependency ESM plugin exposing 5 native DSH tools (`loomgate_status`, `loomgate_switch_mode`, `loomgate_inspector`, `loomgate_fork_diff`, `loomgate_kill_switch`), optional `x-admin-password` auth forwarding, `formatSavingsCapsule()` status-bar renderer, and 8/8 `node:test` unit tests.
+- **Remote Emergency Kill-Switch & Mobile/Tailscale Responsive Cockpit**:
+  - Added atomic `emergency_kill_switch` to `GatewayEngine` (returns `503 emergency_kill_switch` with `X-Gateway-Middleware: emergency_kill_switch` when active), exposed via `GET/POST /api/emergency/kill-switch`, Tauri IPC, and a prominent topbar **Kill-Switch** toggle + red alert banner in LoomGate Studio.
+  - Added `@media (max-width: 768px)` mobile-responsive layout rules so developers can monitor spend and trigger emergency stop-loss from a phone over LAN / Tailscale.
+- **Zero-Friction Package Manager Manifests (`packaging/`)**:
+  - Added ready-to-publish manifests for **Homebrew Cask** (`packaging/homebrew/loomgate.rb`), **Scoop** (`packaging/scoop/loomgate.json`), and **WinGet** (`packaging/winget/yangdw2024.LoomGate.yaml`) matching GitHub Release assets.
+- Expanded end-to-end conformance suite to **30/30** (plus **41/41** Rust unit tests and **8/8** DSH plugin unit tests).
+
 ## [1.3.0] - 2026-11-29
 
 ### Added

@@ -1459,7 +1459,7 @@ def test_27_team_daily_budget_circuit_breaker_reject_and_downgrade():
 def test_28_cloud_control_plane_v130_storage_health_and_privacy_gate():
     st_h, _, health = http_json("GET", f"{CLOUD_CONTROL_PLANE}/healthz")
     assert st_h == 200, f"cloud healthz failed: {st_h} {health}"
-    assert health.get("version") == "1.3.0", f"expected cloud version 1.3.0: {health}"
+    assert health.get("version") == "2.0.0", f"expected cloud version 2.0.0: {health}"
     assert "storage_mode" in health and "clickhouse_enabled" in health
 
     st_cp, _, cp_login = http_json(
@@ -1476,6 +1476,130 @@ def test_28_cloud_control_plane_v130_storage_health_and_privacy_gate():
     )
     assert st_bad == 400, f"expected 400 privacy rejection, got {st_bad}: {bad_body}"
     return f"storage_mode={health['storage_mode']}, clickhouse_enabled={health['clickhouse_enabled']}, raw prompt rejected (400)"
+
+
+def test_29_emergency_kill_switch_pause_and_resume():
+    reset_all()
+    payload = {
+        "model": "claude-sonnet-4-20250514",
+        "max_tokens": 64,
+        "stream": False,
+        "messages": [{"role": "user", "content": "kill-switch verification ping"}],
+    }
+    try:
+        st_on, _, body_on = http_json(
+            "POST",
+            f"{GATEWAY}/api/emergency/kill-switch",
+            {"active": True},
+        )
+        assert st_on == 200, f"failed to enable kill-switch: {st_on} {body_on}"
+        assert body_on.get("active") is True, f"expected active=True: {body_on}"
+
+        st_h, _, health = http_json("GET", f"{GATEWAY}/healthz")
+        assert st_h == 200, f"healthz failed: {st_h} {health}"
+        assert health.get("kill_switch_active") is True, f"expected kill_switch_active=True: {health}"
+
+        st_paused, h_paused, body_paused = http_json(
+            "POST", f"{GATEWAY}/v1/messages", payload
+        )
+        assert st_paused == 503, f"expected 503 while kill-switch active, got {st_paused}: {body_paused}"
+        mw = get_header(h_paused, "X-Gateway-Middleware")
+        assert mw == "emergency_kill_switch", f"expected X-Gateway-Middleware=emergency_kill_switch, got {mw}"
+
+        st_off, _, body_off = http_json(
+            "POST",
+            f"{GATEWAY}/api/emergency/kill-switch",
+            {"active": False},
+        )
+        assert st_off == 200, f"failed to disable kill-switch: {st_off} {body_off}"
+        assert body_off.get("active") is False, f"expected active=False: {body_off}"
+
+        st_resumed, _, body_resumed = http_json(
+            "POST", f"{GATEWAY}/v1/messages", payload
+        )
+        assert st_resumed == 200, f"expected 200 after kill-switch disabled, got {st_resumed}: {body_resumed}"
+        return "kill-switch active -> healthz=true + 503 (X-Gateway-Middleware: emergency_kill_switch); resumed -> 200"
+    finally:
+        http_json("POST", f"{GATEWAY}/api/emergency/kill-switch", {"active": False})
+
+
+def test_30_dsh_loomgate_plugin_e2e():
+    reset_all()
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script = r"""
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const gatewayUrl = process.env.LOOMGATE_URL || "http://127.0.0.1:8787";
+const pluginPath = path.resolve("./plugins/dsh-loomgate/src/index.mjs");
+const mod = await import(pathToFileURL(pluginPath).href);
+const plugin = mod.createLoomGatePlugin({ baseUrl: gatewayUrl });
+const toolNames = plugin.listTools().map((t) => t.name);
+const callTool = (name, args = {}) => plugin.callTool(name, args);
+
+try {
+  const statusRes = await callTool("loomgate_status", {});
+  if (!statusRes) throw new Error("loomgate_status returned empty result");
+
+  const switchRes = await callTool("loomgate_switch_mode", { mode: "stage_aware" });
+  if (!switchRes) throw new Error("loomgate_switch_mode returned empty result");
+
+  const inspectorRes = await callTool("loomgate_inspector", { limit: 5 });
+  if (!inspectorRes) throw new Error("loomgate_inspector returned empty result");
+
+  const ksOnRes = await callTool("loomgate_kill_switch", { active: true });
+  if (!ksOnRes) throw new Error("loomgate_kill_switch(true) returned empty result");
+
+  const healthResp = await fetch(gatewayUrl + "/healthz");
+  const health = await healthResp.json();
+  if (!health.kill_switch_active) {
+    throw new Error("expected kill_switch_active=true after loomgate_kill_switch, got " + JSON.stringify(health));
+  }
+
+  console.log(JSON.stringify({ ok: true, tools: toolNames }));
+} finally {
+  try {
+    await callTool("loomgate_kill_switch", { active: false });
+  } catch {
+    await fetch(gatewayUrl + "/api/emergency/kill-switch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ active: false }),
+    }).catch(() => {});
+  }
+  try {
+    await callTool("loomgate_switch_mode", { mode: "lock" });
+  } catch {
+    await fetch(gatewayUrl + "/api/route-mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "lock" }),
+    }).catch(() => {});
+  }
+}
+"""
+    env = os.environ.copy()
+    env["LOOMGATE_URL"] = GATEWAY
+    env["LOOMGATE_BASE_URL"] = GATEWAY
+    try:
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            cwd=repo_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert proc.returncode == 0, (
+            f"dsh-loomgate plugin e2e failed (rc={proc.returncode}): "
+            f"stdout={proc.stdout.strip()} stderr={proc.stderr.strip()}"
+        )
+        out = json.loads(proc.stdout.strip().splitlines()[-1])
+        assert out.get("ok") is True, f"unexpected plugin e2e output: {out}"
+        return f"plugin tools verified: {', '.join(out.get('tools', []))}"
+    finally:
+        http_json("POST", f"{GATEWAY}/api/emergency/kill-switch", {"active": False})
+        http_json("POST", f"{GATEWAY}/api/route-mode", {"mode": "lock"})
 
 
 if __name__ == "__main__":
@@ -1508,6 +1632,8 @@ if __name__ == "__main__":
         ("26. v1.3.0 Cloud Policy Push & max_tokens_per_request Guard", test_26_cloud_policy_push_and_max_tokens_guard),
         ("27. v1.3.0 Team Daily Budget Circuit Breaker (Reject & Downgrade)", test_27_team_daily_budget_circuit_breaker_reject_and_downgrade),
         ("28. v1.3.0 Cloud Storage Health & Raw-Prompt Privacy Rejection", test_28_cloud_control_plane_v130_storage_health_and_privacy_gate),
+        ("29. v2.0.0 Emergency Kill-Switch Pause & Resume", test_29_emergency_kill_switch_pause_and_resume),
+        ("30. v2.0.0 DSH LoomGate Plugin E2E", test_30_dsh_loomgate_plugin_e2e),
     ]
     failed = 0
     for name, fn in tests:

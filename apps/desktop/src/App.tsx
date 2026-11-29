@@ -48,6 +48,9 @@ export default function App() {
   });
   const [cloudStatus, setCloudStatus] = useState<CloudSessionStatus | null>(null);
 
+  const [killSwitchActive, setKillSwitchActive] = useState<boolean>(false);
+  const [killSwitchBusy, setKillSwitchBusy] = useState<boolean>(false);
+
   const [adminAuthLocked, setAdminAuthLocked] = useState<boolean>(false);
   const [webAdminPrompt, setWebAdminPrompt] = useState<string>("");
   const [notice, setNotice] = useState<string>("");
@@ -68,13 +71,14 @@ export default function App() {
       setRouteMode(status.route_mode);
       setChannels(status.channels);
 
-      const [cfgList, profList, cloud, sessList, sav, traffic] = await Promise.all([
+      const [cfgList, profList, cloud, sessList, sav, traffic, killSwitch] = await Promise.all([
         gatewayClient.listChannelConfigs(),
         gatewayClient.listClientProfiles(),
         gatewayClient.getCloudStatus(),
         gatewayClient.listSessions(),
         gatewayClient.getSavingsSummary(savingsDays),
         gatewayClient.listTrafficInspector(50),
+        gatewayClient.getEmergencyKillSwitch(),
       ]);
       setAdminAuthLocked(false);
       setChannelConfigs(cfgList);
@@ -83,6 +87,7 @@ export default function App() {
       setSessions(sessList);
       setSavings(sav);
       setTrafficEntries(traffic);
+      setKillSwitchActive(killSwitch);
       if (selectedSession) {
         const st = await gatewayClient.getSessionSteps(selectedSession);
         setSteps(st);
@@ -153,15 +158,49 @@ export default function App() {
     setNotice("Admin session cleared from sessionStorage.");
   }
 
+  async function handleToggleKillSwitch() {
+    setKillSwitchBusy(true);
+    try {
+      const next = !killSwitchActive;
+      const active = await gatewayClient.setEmergencyKillSwitch(next);
+      setKillSwitchActive(active);
+      setNotice(
+        active
+          ? "Emergency Kill-Switch ENABLED — all inference traffic is paused (503)."
+          : "Emergency Kill-Switch disabled — inference traffic resumed."
+      );
+    } catch (e) {
+      handleApiError(e, "Kill-Switch update failed");
+    } finally {
+      setKillSwitchBusy(false);
+    }
+  }
+
   return (
     <div className="layout">
       <header className="topbar">
         <div className="brand">
-          <span className={`status-dot ${routeMode === "lock" ? "lock" : "stage"}`} />
+          <span
+            className={`status-dot ${
+              killSwitchActive ? "paused" : routeMode === "lock" ? "lock" : "stage"
+            }`}
+          />
           <span>LoomGate</span>
           <span className="pill ok">{bindAddr}</span>
           <span className="pill">{routeMode === "lock" ? "Lock Mode" : "Stage-Aware"}</span>
           <span className="pill">{isDesktop() ? "Desktop" : "Web Console"}</span>
+          <button
+            className={`btn killswitch-btn ${killSwitchActive ? "active" : "secondary"}`}
+            onClick={handleToggleKillSwitch}
+            disabled={killSwitchBusy}
+            title={
+              killSwitchActive
+                ? "Emergency Kill-Switch is active. Click to resume inference traffic."
+                : "Pause all inference traffic immediately (503)."
+            }
+          >
+            {killSwitchActive ? "Kill-Switch: PAUSED" : "Kill-Switch"}
+          </button>
         </div>
         <div className="tabs">
           <button
@@ -198,6 +237,22 @@ export default function App() {
       </header>
 
       <main className="main">
+        {killSwitchActive && (
+          <div className="alert-err row" style={{ flexWrap: "wrap" }}>
+            <span>
+              <strong>Emergency Kill-Switch Active:</strong> All inference traffic is paused
+              (returning <code>503</code>).
+            </span>
+            <button
+              className="btn"
+              onClick={handleToggleKillSwitch}
+              disabled={killSwitchBusy}
+            >
+              Resume Traffic
+            </button>
+          </div>
+        )}
+
         {!isDesktop() && adminAuthLocked && (
           <div className="card row" style={{ borderColor: "var(--warn)", flexWrap: "wrap" }}>
             <div>

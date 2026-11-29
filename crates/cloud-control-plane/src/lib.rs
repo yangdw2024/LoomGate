@@ -220,7 +220,7 @@ async fn healthz(State(state): State<Arc<ControlPlaneState>>) -> impl IntoRespon
     Json(json!({
         "status": "ok",
         "service": "loomgate-cloud-control-plane",
-        "version": "1.3.0",
+        "version": "2.0.0",
         "privacy_mode": "sanitized_metadata_only",
         "storage_mode": state.storage_mode,
         "clickhouse_enabled": state.clickhouse_sink.is_some(),

@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -281,6 +281,8 @@ pub struct GatewayEngine {
     mcp_bridge: Arc<McpBridgeMiddleware>,
     /// Hot-switchable global route mode (0 = Lock, 1 = StageAware) toggled from Tauri Tray.
     active_route_mode: AtomicU8,
+    /// Remote/Local Emergency Kill-Switch: when true, blocks all new inference requests (HTTP 503).
+    emergency_kill_switch: AtomicBool,
     /// Split inbound auth: `api_key` guards `/v1/*` and `/v1beta/*`; `admin_password` guards `/api/*`.
     api_key: RwLock<Option<String>>,
     admin_password: RwLock<Option<String>>,
@@ -365,6 +367,7 @@ impl GatewayEngine {
             memory,
             mcp_bridge,
             active_route_mode: AtomicU8::new(mode_byte),
+            emergency_kill_switch: AtomicBool::new(false),
             api_key: RwLock::new(initial_api_key),
             admin_password: RwLock::new(initial_admin_password),
             persist_config_path: RwLock::new(None),
@@ -782,6 +785,16 @@ impl GatewayEngine {
         self.rate_limiter.reset();
         self.memory.clear();
         self.inspector.clear();
+        self.emergency_kill_switch.store(false, Ordering::Relaxed);
+    }
+
+    pub fn emergency_kill_switch_active(&self) -> bool {
+        self.emergency_kill_switch.load(Ordering::Relaxed)
+    }
+
+    pub fn set_emergency_kill_switch(&self, active: bool) {
+        self.emergency_kill_switch.store(active, Ordering::Relaxed);
+        warn!(active = active, "updated LoomGate emergency kill-switch");
     }
 
     pub fn list_traffic(&self, limit: usize) -> Vec<TrafficInspectEntry> {
@@ -951,6 +964,15 @@ impl GatewayEngine {
         let request_id = Uuid::new_v4().to_string();
         let step_id = new_step_id();
         let raw_request_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+
+        if self.emergency_kill_switch.load(Ordering::Relaxed) {
+            return Err(GatewayError::MiddlewareRejected {
+                status: 503,
+                error_type: "emergency_kill_switch".into(),
+                message: "LoomGate emergency kill-switch is active; all inference traffic is paused".into(),
+                middleware: "emergency_kill_switch",
+            });
+        }
 
         let downstream_codec = codec_for(downstream_protocol);
         let canonical = downstream_codec.decode_request(&payload, session_id, task_stage)?;

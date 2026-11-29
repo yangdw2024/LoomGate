@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: yangdw2024.LoomGate
+PackageVersion: 2.0.0
+PackageLocale: en-US
+Publisher: yangdw2024
+PublisherUrl: https://github.com/yangdw2024/LoomGate
+PublisherSupportUrl: https://github.com/yangdw2024/LoomGate/issues
+PackageName: LoomGate
+PackageUrl: https://github.com/yangdw2024/LoomGate
+License: MIT
+LicenseUrl: https://github.com/yangdw2024/LoomGate/blob/main/LICENSE
+ShortDescription: Edge-Cloud Hybrid Microkernel AI Gateway with KV-cache pinning and live traffic inspector.
+Tags:
+  - ai
+  - gateway
+  - proxy
+  - llm
+  - prompt-caching
+InstallerType: msi
+Scope: user
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/yangdw2024/LoomGate/releases/download/v2.0.0/LoomGate_2.0.0_x64_en-US.msi
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+ManifestType: singleton
+ManifestVersion: 1.6.0
