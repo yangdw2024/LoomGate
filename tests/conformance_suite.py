@@ -1270,6 +1270,214 @@ def test_25_loomgate_bench_ab_cache_stickiness_cli():
     )
 
 
+def test_26_cloud_policy_push_and_max_tokens_guard():
+    reset_all()
+    st_cp, _, cp_login = http_json(
+        "POST",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/auth/login",
+        {"email": "dev@loomgate.dev", "password": "loomgate-dev-password"},
+    )
+    assert st_cp == 200
+    cp_auth = {"Authorization": f"Bearer {cp_login['token']}"}
+
+    st_put, _, put_res = http_json(
+        "PUT",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/admin/policy",
+        {
+            "max_tokens_per_request": 128,
+            "on_budget_exceeded": "reject",
+            "default_route_mode": "lock",
+            "rpm_limit": 0,
+            "redact_secrets": True,
+            "redact_pii": True,
+            "blocked_tools": [],
+        },
+        headers=cp_auth,
+    )
+    assert st_put == 200 and put_res["ok"], f"PUT policy failed: {st_put} {put_res}"
+
+    st_edge, _, edge_login = http_json(
+        "POST",
+        f"{GATEWAY}/api/cloud/login",
+        {
+            "control_plane_url": CLOUD_CONTROL_PLANE,
+            "email": "dev@loomgate.dev",
+            "password": "loomgate-dev-password",
+        },
+    )
+    assert st_edge == 200 and edge_login["cloud"]["policy"]["max_tokens_per_request"] == 128
+
+    try:
+        st_rej, h_rej, body_rej = http_json(
+            "POST",
+            f"{GATEWAY}/v1/messages",
+            {
+                "model": "claude-sonnet-4-20250514",
+                "max_tokens": 512,
+                "stream": False,
+                "messages": [{"role": "user", "content": "Too many tokens"}],
+            },
+        )
+        assert st_rej == 400, f"expected 400 policy_limit_exceeded, got {st_rej}: {body_rej}"
+        assert get_header(h_rej, "X-Gateway-Middleware") == "cloud_policy"
+
+        st_ok, _, _ = http_json(
+            "POST",
+            f"{GATEWAY}/v1/messages",
+            {
+                "model": "claude-sonnet-4-20250514",
+                "max_tokens": 64,
+                "stream": False,
+                "messages": [{"role": "user", "content": "Within token budget"}],
+            },
+        )
+        assert st_ok == 200, f"expected 200 within max_tokens limit, got {st_ok}"
+        return "policy pushed (max_tokens=128): 512 rejected (400 cloud_policy), 64 allowed (200)"
+    finally:
+        http_json(
+            "PUT",
+            f"{CLOUD_CONTROL_PLANE}/api/v1/admin/policy",
+            {
+                "max_tokens_per_request": None,
+                "daily_budget_micros": None,
+                "monthly_budget_micros": None,
+                "on_budget_exceeded": "reject",
+                "downgrade_model": None,
+                "default_route_mode": "lock",
+                "rpm_limit": 0,
+                "redact_secrets": True,
+                "redact_pii": True,
+                "blocked_tools": [],
+            },
+            headers=cp_auth,
+        )
+        http_json("POST", f"{GATEWAY}/api/cloud/logout")
+
+
+def test_27_team_daily_budget_circuit_breaker_reject_and_downgrade():
+    reset_all()
+    st_cp, _, cp_login = http_json(
+        "POST",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/auth/login",
+        {"email": "dev@loomgate.dev", "password": "loomgate-dev-password"},
+    )
+    assert st_cp == 200
+    cp_auth = {"Authorization": f"Bearer {cp_login['token']}"}
+
+    try:
+        st_p1, _, _ = http_json(
+            "PUT",
+            f"{CLOUD_CONTROL_PLANE}/api/v1/admin/policy",
+            {
+                "daily_budget_micros": 1,
+                "on_budget_exceeded": "reject",
+                "default_route_mode": "lock",
+                "rpm_limit": 0,
+                "redact_secrets": True,
+                "redact_pii": True,
+                "blocked_tools": [],
+            },
+            headers=cp_auth,
+        )
+        assert st_p1 == 200
+
+        http_json(
+            "POST",
+            f"{GATEWAY}/api/cloud/login",
+            {
+                "control_plane_url": CLOUD_CONTROL_PLANE,
+                "email": "dev@loomgate.dev",
+                "password": "loomgate-dev-password",
+            },
+        )
+
+        st_rej, _, body_rej = http_json(
+            "POST",
+            f"{GATEWAY}/v1/messages",
+            {
+                "model": "claude-sonnet-4-20250514",
+                "max_tokens": 256,
+                "stream": False,
+                "messages": [{"role": "user", "content": "Over daily budget"}],
+            },
+        )
+        assert st_rej == 402, f"expected 402 DAILY_BUDGET_EXCEEDED, got {st_rej}: {body_rej}"
+
+        st_p2, _, _ = http_json(
+            "PUT",
+            f"{CLOUD_CONTROL_PLANE}/api/v1/admin/policy",
+            {
+                "daily_budget_micros": 1,
+                "on_budget_exceeded": "downgrade",
+                "downgrade_model": "gpt-4o-mini",
+                "default_route_mode": "lock",
+                "rpm_limit": 0,
+                "redact_secrets": True,
+                "redact_pii": True,
+                "blocked_tools": [],
+            },
+            headers=cp_auth,
+        )
+        assert st_p2 == 200
+        http_json("POST", f"{GATEWAY}/api/cloud/sync")
+
+        st_dg, h_dg, b_dg = http_json(
+            "POST",
+            f"{GATEWAY}/v1/messages",
+            {
+                "model": "claude-sonnet-4-20250514",
+                "max_tokens": 256,
+                "stream": False,
+                "messages": [{"role": "user", "content": "Downgrade cleanly"}],
+            },
+        )
+        assert st_dg == 200, f"expected 200 on budget downgrade, got {st_dg}: {b_dg}"
+        assert get_header(h_dg, "X-Gateway-Actual-Model") == "gpt-4o-mini"
+        assert get_header(h_dg, "X-Gateway-Budget-Downgrade") == "gpt-4o-mini"
+        return "reject -> 402 DAILY_BUDGET_EXCEEDED; downgrade -> 200 gpt-4o-mini + X-Gateway-Budget-Downgrade"
+    finally:
+        http_json(
+            "PUT",
+            f"{CLOUD_CONTROL_PLANE}/api/v1/admin/policy",
+            {
+                "daily_budget_micros": None,
+                "monthly_budget_micros": None,
+                "max_tokens_per_request": None,
+                "on_budget_exceeded": "reject",
+                "downgrade_model": None,
+                "default_route_mode": "lock",
+                "rpm_limit": 0,
+                "redact_secrets": True,
+                "redact_pii": True,
+                "blocked_tools": [],
+            },
+            headers=cp_auth,
+        )
+        http_json("POST", f"{GATEWAY}/api/cloud/logout")
+
+
+def test_28_cloud_control_plane_v130_storage_health_and_privacy_gate():
+    st_h, _, health = http_json("GET", f"{CLOUD_CONTROL_PLANE}/healthz")
+    assert st_h == 200, f"cloud healthz failed: {st_h} {health}"
+    assert health.get("version") == "1.3.0", f"expected cloud version 1.3.0: {health}"
+    assert "storage_mode" in health and "clickhouse_enabled" in health
+
+    st_cp, _, cp_login = http_json(
+        "POST",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/auth/login",
+        {"email": "dev@loomgate.dev", "password": "loomgate-dev-password"},
+    )
+    assert st_cp == 200
+    st_bad, _, bad_body = http_json(
+        "POST",
+        f"{CLOUD_CONTROL_PLANE}/api/v1/telemetry/ingest",
+        {"tenant_id": "team-default", "prompt": "RAW_SECRET_MUST_BE_REJECTED"},
+        headers={"Authorization": f"Bearer {cp_login['token']}"},
+    )
+    assert st_bad == 400, f"expected 400 privacy rejection, got {st_bad}: {bad_body}"
+    return f"storage_mode={health['storage_mode']}, clickhouse_enabled={health['clickhouse_enabled']}, raw prompt rejected (400)"
+
+
 if __name__ == "__main__":
     tests = [
         ("1. Session Stickiness (no X-Session-Id)", test_1_session_stickiness_without_session_id),
@@ -1297,6 +1505,9 @@ if __name__ == "__main__":
         ("23. v1.2.0 Trajectory Studio Edit & Replay", test_23_trajectory_studio_edit_and_replay),
         ("24. v1.2.0 Guardrail-Redacted JSONL Eval Export", test_24_guardrail_redacted_jsonl_eval_export),
         ("25. v1.2.0 loomgate bench A/B Cache Stickiness CLI", test_25_loomgate_bench_ab_cache_stickiness_cli),
+        ("26. v1.3.0 Cloud Policy Push & max_tokens_per_request Guard", test_26_cloud_policy_push_and_max_tokens_guard),
+        ("27. v1.3.0 Team Daily Budget Circuit Breaker (Reject & Downgrade)", test_27_team_daily_budget_circuit_breaker_reject_and_downgrade),
+        ("28. v1.3.0 Cloud Storage Health & Raw-Prompt Privacy Rejection", test_28_cloud_control_plane_v130_storage_health_and_privacy_gate),
     ]
     failed = 0
     for name, fn in tests:

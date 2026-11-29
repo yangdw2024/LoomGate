@@ -11,7 +11,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let bind_addr = std::env::var("CLOUD_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8790".into());
-    let state = ControlPlaneState::with_default_seed();
+    let state = ControlPlaneState::from_env().await;
     let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;

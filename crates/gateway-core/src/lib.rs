@@ -17,7 +17,9 @@ pub use cli_takeover::{
     AtomicTakeoverSpec, CliIntegrationStatus, CliTakeoverManager, CliTool, ClientProfile,
     ClientProfileStatus, ConfigFormat, IntegrationKind, SetupWizardSpec, TakeoverError,
 };
-pub use cloud_sync::{CloudSessionStatus, CloudSyncClient, SanitizedTelemetryUpload};
+pub use cloud_sync::{
+    CloudSessionStatus, CloudSyncClient, CloudTenantPolicy, SanitizedTelemetryUpload,
+};
 pub use config::{
     normalize_base_url, ChannelConfig, GatewayConfig, MiddlewareConfig, ModelPricing, RouteMode,
     ServerConfig, UpstreamProtocol,

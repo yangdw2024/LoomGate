@@ -8,6 +8,30 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CloudTenantPolicy {
+    #[serde(default)]
+    pub daily_budget_micros: Option<u64>,
+    #[serde(default)]
+    pub monthly_budget_micros: Option<u64>,
+    #[serde(default)]
+    pub max_tokens_per_request: Option<u32>,
+    #[serde(default)]
+    pub on_budget_exceeded: Option<String>,
+    #[serde(default)]
+    pub downgrade_model: Option<String>,
+    #[serde(default)]
+    pub default_route_mode: Option<String>,
+    #[serde(default)]
+    pub rpm_limit: Option<u32>,
+    #[serde(default)]
+    pub redact_secrets: Option<bool>,
+    #[serde(default)]
+    pub redact_pii: Option<bool>,
+    #[serde(default)]
+    pub blocked_tools: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloudSessionStatus {
     pub connected: bool,
@@ -18,6 +42,8 @@ pub struct CloudSessionStatus {
     pub available_micros: Option<u64>,
     pub telemetry_uploaded: u64,
     pub last_sync_ms: Option<u64>,
+    #[serde(default)]
+    pub policy: Option<CloudTenantPolicy>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +55,7 @@ struct CloudCredentials {
     synced_channels: usize,
     available_micros: Option<u64>,
     last_sync_ms: u64,
+    policy: Option<CloudTenantPolicy>,
 }
 
 /// Strictly desensitized metadata uploaded to Cloud Control Plane (ClickHouse).
@@ -93,6 +120,11 @@ impl CloudSyncClient {
             .is_some()
     }
 
+    pub fn active_policy(&self) -> Option<CloudTenantPolicy> {
+        let g = self.creds.read().unwrap_or_else(|e| e.into_inner());
+        g.as_ref().and_then(|c| c.policy.clone())
+    }
+
     pub fn status(&self) -> CloudSessionStatus {
         let g = self.creds.read().unwrap_or_else(|e| e.into_inner());
         let uploaded = self.telemetry_uploaded.load(Ordering::Relaxed);
@@ -106,6 +138,7 @@ impl CloudSyncClient {
                 available_micros: c.available_micros,
                 telemetry_uploaded: uploaded,
                 last_sync_ms: Some(c.last_sync_ms),
+                policy: c.policy.clone(),
             },
             None => CloudSessionStatus {
                 connected: false,
@@ -116,6 +149,7 @@ impl CloudSyncClient {
                 available_micros: None,
                 telemetry_uploaded: uploaded,
                 last_sync_ms: None,
+                policy: None,
             },
         }
     }
@@ -173,6 +207,7 @@ impl CloudSyncClient {
                 synced_channels: 0,
                 available_micros: avail,
                 last_sync_ms: now_epoch_ms().max(0) as u64,
+                policy: None,
             });
         }
 
@@ -214,6 +249,13 @@ impl CloudSyncClient {
             .get("balance")
             .and_then(|b| b.get("available_micros"))
             .and_then(|v| v.as_u64());
+        let policy: Option<CloudTenantPolicy> = body
+            .get("policy")
+            .cloned()
+            .map(serde_json::from_value::<Option<CloudTenantPolicy>>)
+            .transpose()
+            .map_err(|e| format!("invalid team policy payload: {}", e))?
+            .flatten();
 
         {
             let mut g = self.creds.write().unwrap_or_else(|e| e.into_inner());
@@ -221,22 +263,25 @@ impl CloudSyncClient {
                 c.synced_channels = channels.len();
                 c.available_micros = avail;
                 c.last_sync_ms = now_epoch_ms().max(0) as u64;
+                c.policy = policy;
             }
         }
         Ok(channels)
     }
 
     /// Phase 1: Atomic credit pre-deduction before dispatching to upstream.
+    /// Returns Ok(Some(model)) when the Cloud Control Plane instructs a budget circuit-breaker
+    /// downgrade via downgrade_to_model, or Ok(None) for a normal reservation.
     pub async fn reserve_billing(
         &self,
         reservation_id: &str,
         model: &str,
         estimated_tokens: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let (base, token) = {
             let g = self.creds.read().unwrap_or_else(|e| e.into_inner());
             let Some(c) = g.as_ref() else {
-                return Ok(());
+                return Ok(None);
             };
             (c.control_plane_url.clone(), c.token.clone())
         };
@@ -255,6 +300,7 @@ impl CloudSyncClient {
             .map_err(|e| format!("billing reserve transport error: {}", e))?;
 
         if resp.status().is_success() {
+            let mut downgrade_to_model = None;
             if let Ok(v) = resp.json::<Value>().await {
                 if let Some(avail) = v.get("available_micros").and_then(|x| x.as_u64()) {
                     let mut g = self.creds.write().unwrap_or_else(|e| e.into_inner());
@@ -262,8 +308,13 @@ impl CloudSyncClient {
                         c.available_micros = Some(avail);
                     }
                 }
+                downgrade_to_model = v
+                    .get("downgrade_to_model")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
             }
-            Ok(())
+            Ok(downgrade_to_model)
         } else {
             let txt = resp.text().await.unwrap_or_default();
             Err(format!("cloud billing reserve rejected: {}", txt))
@@ -374,5 +425,76 @@ impl CloudSyncClient {
                 self.telemetry_uploaded.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_payload_deserializes_cloud_tenant_policy() {
+        let payload = json!({
+            "channels": [],
+            "balance": { "available_micros": 5_000_000 },
+            "policy": {
+                "daily_budget_micros": 1_000_000,
+                "monthly_budget_micros": 25_000_000,
+                "max_tokens_per_request": 4096,
+                "on_budget_exceeded": "downgrade",
+                "downgrade_model": "gpt-4o-mini",
+                "default_route_mode": "stage_aware",
+                "rpm_limit": 60,
+                "redact_secrets": true,
+                "redact_pii": false,
+                "blocked_tools": ["shell_exec", "rm_rf"]
+            }
+        });
+
+        let policy: Option<CloudTenantPolicy> = payload
+            .get("policy")
+            .cloned()
+            .map(serde_json::from_value::<Option<CloudTenantPolicy>>)
+            .transpose()
+            .expect("valid policy payload")
+            .flatten();
+
+        let policy = policy.expect("policy should be present");
+        assert_eq!(policy.daily_budget_micros, Some(1_000_000));
+        assert_eq!(policy.monthly_budget_micros, Some(25_000_000));
+        assert_eq!(policy.max_tokens_per_request, Some(4096));
+        assert_eq!(policy.on_budget_exceeded.as_deref(), Some("downgrade"));
+        assert_eq!(policy.downgrade_model.as_deref(), Some("gpt-4o-mini"));
+        assert_eq!(policy.default_route_mode.as_deref(), Some("stage_aware"));
+        assert_eq!(policy.rpm_limit, Some(60));
+        assert_eq!(policy.redact_secrets, Some(true));
+        assert_eq!(policy.redact_pii, Some(false));
+        assert_eq!(policy.blocked_tools, vec!["shell_exec", "rm_rf"]);
+    }
+
+    #[test]
+    fn bootstrap_payload_without_or_partial_policy_is_backward_compatible() {
+        let omitted = json!({ "channels": [], "balance": { "available_micros": 100 } });
+        let parsed_omitted: Option<CloudTenantPolicy> = omitted
+            .get("policy")
+            .cloned()
+            .map(serde_json::from_value::<Option<CloudTenantPolicy>>)
+            .transpose()
+            .expect("omitted policy should succeed")
+            .flatten();
+        assert!(parsed_omitted.is_none());
+
+        let partial = json!({ "policy": { "max_tokens_per_request": 2048 } });
+        let parsed_partial: CloudTenantPolicy = partial
+            .get("policy")
+            .cloned()
+            .map(serde_json::from_value::<Option<CloudTenantPolicy>>)
+            .transpose()
+            .expect("partial policy should succeed")
+            .flatten()
+            .expect("partial policy should be Some");
+        assert_eq!(parsed_partial.max_tokens_per_request, Some(2048));
+        assert!(parsed_partial.blocked_tools.is_empty());
+        assert_eq!(parsed_partial.downgrade_model, None);
     }
 }

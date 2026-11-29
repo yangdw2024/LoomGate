@@ -289,7 +289,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         bind_addr = %bind_addr,
         db = %db_path,
         web_dist = ?web_dist,
-        "LoomGate local daemon listening (v1.2.0)"
+        "LoomGate local daemon listening (v1.3.0)"
     );
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -300,7 +300,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "version": "1.2.0",
+        "version": "1.3.0",
         "kernel": "gateway-core",
         "bind_addr": state.bind_addr,
         "route_mode": match state.engine.active_route_mode() {

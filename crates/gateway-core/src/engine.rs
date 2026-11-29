@@ -1058,24 +1058,49 @@ impl GatewayEngine {
         let mut excluded_channels: Vec<String> = Vec::new();
         let max_failovers = self.router.channel_count().max(1);
 
+        // Cloud Control Plane team policy enforcement
+        if let Some(policy) = self.cloud.active_policy() {
+            if let Some(limit) = policy.max_tokens_per_request {
+                let requested_max = canonical.max_tokens.unwrap_or(0);
+                if requested_max > limit {
+                    return Err(GatewayError::MiddlewareRejected {
+                        status: 400,
+                        error_type: "policy_limit_exceeded".into(),
+                        message: format!(
+                            "max_tokens {} exceeds team policy limit {}",
+                            requested_max, limit
+                        ),
+                        middleware: "cloud_policy",
+                    });
+                }
+            }
+        }
+
         // Phase 1 Cloud Billing Pre-Deduction (if Edge is connected to Cloud Control Plane)
-        let cloud_reserved = if self.cloud.is_connected() {
+        let (cloud_reserved, budget_downgrade_model) = if self.cloud.is_connected() {
             let est_tokens = u64::from(canonical.max_tokens.unwrap_or(1024)).max(256);
-            if let Err(msg) = self
+            match self
                 .cloud
                 .reserve_billing(&request_id, &canonical.model, est_tokens)
                 .await
             {
-                return Err(GatewayError::MiddlewareRejected {
-                    status: 402,
-                    error_type: "payment_required".into(),
-                    message: msg,
-                    middleware: "cloud_billing",
-                });
+                Ok(downgrade_model) => {
+                    if let Some(ref dm) = downgrade_model {
+                        canonical.model = dm.clone();
+                    }
+                    (true, downgrade_model)
+                }
+                Err(msg) => {
+                    return Err(GatewayError::MiddlewareRejected {
+                        status: 402,
+                        error_type: "payment_required".into(),
+                        message: msg,
+                        middleware: "cloud_billing",
+                    });
+                }
             }
-            true
         } else {
-            false
+            (false, None)
         };
 
         for _failover_idx in 0..max_failovers {
@@ -1131,6 +1156,9 @@ impl GatewayEngine {
                         let mut extra_headers = BTreeMap::new();
                         if decision.offline_fallback_used {
                             extra_headers.insert("X-Gateway-Offline-Fallback".into(), "true".into());
+                        }
+                        if let Some(ref dm) = budget_downgrade_model {
+                            extra_headers.insert("X-Gateway-Budget-Downgrade".into(), dm.clone());
                         }
                         let meta = ResponseMetadata {
                             request_id: request_id.clone(),

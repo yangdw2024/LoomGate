@@ -2,6 +2,17 @@
 
 All notable changes to **LoomGate** are documented in this file.
 
+## [1.3.0] - 2026-11-29
+
+### Added
+- **Pluggable Production Cloud Control Plane Backends (`crates/cloud-control-plane/src/storage.rs`)**:
+  - Added env-driven `StorageConfig` (`CLOUD_STORAGE_MODE=memory|production`, `DATABASE_URL`, `REDIS_URL`, `CLICKHOUSE_URL`, `CLICKHOUSE_TABLE`) with graceful fallback to zero-infra in-memory mode.
+  - Implemented `PostgresPolicyStore` (`tokio-postgres`, idempotent `postgres_schema.sql` bootstrap & policy persistence), `RedisLuaBilling` (`redis` `EVALSHA` execution of `deploy/redis_billing.lua`), and `ClickHouseBatchSink` (bounded 1,024-event async channel flushing `JSONEachRow` batches every 50 events or 250ms with zero raw prompt fields).
+- **Team Budget Circuit Breakers & Policy Push**:
+  - Added `TenantPolicy` (`daily_budget_micros`, `monthly_budget_micros`, `max_tokens_per_request`, `on_budget_exceeded: reject|downgrade`, `downgrade_model`) with `GET/PUT /api/v1/admin/policy` and automatic inclusion in `GET /api/v1/edge/bootstrap`.
+  - Wired `CloudTenantPolicy` enforcement into `GatewayEngine`: rejects over-limit `max_tokens` with `400 policy_limit_exceeded` (`X-Gateway-Middleware: cloud_policy`), returns `402 DAILY_BUDGET_EXCEEDED` in `reject` mode, or explicitly routes to the team's economy model in `downgrade` mode with transparent `X-Gateway-Budget-Downgrade` + `X-Gateway-Actual-Model` headers.
+- Expanded Rust workspace unit tests to **41/41** and end-to-end conformance suite to **28/28**.
+
 ## [1.2.0] - 2026-11-28
 
 ### Added

@@ -9,10 +9,13 @@ description = "LoomGate Stage 3 Cloud Control Plane: Team Pool Governance, Two-P
 axum.workspace = true
 dashmap.workspace = true
 gateway-core = { path = "../gateway-core" }
+redis = { version = "0.27", features = ["tokio-comp"] }
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+tokio-postgres = "0.7"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
