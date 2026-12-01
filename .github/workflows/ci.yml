@@ -11,7 +11,7 @@ env:
 
 jobs:
   rust-and-conformance:
-    name: Rust Clippy, Unit Tests & 14/14 Conformance
+    name: Rust Clippy, Unit Tests & Conformance Suite
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -56,7 +56,12 @@ jobs:
       - name: Build daemon & cloud control plane for conformance suite
         run: cargo build -p gateway-daemon -p cloud-control-plane
 
-      - name: Run 34/34 End-to-End Conformance Suite
+      - name: Run Python Protocol Matrix & Script Syntax/Unit Tests (unittest)
+        run: |
+          python3 -m py_compile tests/conformance_suite.py tests/load_stress.py tests/live_upstream_conformance.py tests/test_protocol_matrix.py scripts/update_packaging_hashes.py scripts/gateway_bench_matrix.py
+          python3 -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Run 40/40 End-to-End Conformance Suite
         run: |
           python3 - <<'PY'
           import os, subprocess, sys, time, urllib.request

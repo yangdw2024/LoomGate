@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
 PackageIdentifier: yangdw2024.LoomGate
-PackageVersion: 2.0.0
+PackageVersion: 2.1.0
 PackageLocale: en-US
 Publisher: yangdw2024
 PublisherUrl: https://github.com/yangdw2024/LoomGate
@@ -20,7 +20,7 @@ InstallerType: msi
 Scope: user
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/yangdw2024/LoomGate/releases/download/v2.0.0/LoomGate_2.0.0_x64_en-US.msi
-    InstallerSha256: C09F4BA1FAD552F1D450337BA30E4948FDA8515847D447E1D5919EE631A81BB9
+    InstallerUrl: https://github.com/yangdw2024/LoomGate/releases/download/v2.1.0/LoomGate_2.1.0_x64_en-US.msi
+    InstallerSha256: 79CC5B1DB3B60DC6EE9763C6DA7630431B73188DBB79A6DA20FBCBBC849C3021
 ManifestType: singleton
 ManifestVersion: 1.6.0

@@ -1853,6 +1853,406 @@ def test_34_cloud_signed_billing_webhook_idempotency():
     return f"bad_sig=401, applied +5000000 micros (bal={after_first}), replay deduplicated=True (no double-credit)"
 
 
+
+
+def test_35_nested_tool_call_chain_anthropic():
+    reset_all()
+    sess_id = f"nested-tools-{int(time.time())}"
+    payload = {
+        "model": "claude-sonnet-4-20250514",
+        "max_tokens": 512,
+        "stream": False,
+        "system": [
+            {
+                "type": "text",
+                "text": "Nested tool-call chain verification system prompt.",
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+        "tools": [
+            {
+                "name": "read_file",
+                "description": "Read a file",
+                "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+            },
+            {
+                "name": "check_port",
+                "description": "Check a TCP port",
+                "input_schema": {"type": "object", "properties": {"port": {"type": "integer"}}, "required": ["port"]},
+            },
+        ],
+        "messages": [
+            {"role": "user", "content": "Turn 1: inspect gateway config"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": "config.toml"}}
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_1", "content": "bind_addr='127.0.0.1:8787'"}
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "Config read; verify port 8787 next", "signature": "sig_turn2_nest"},
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_2",
+                        "name": "check_port",
+                        "input": {"port": 8787, "nested": {"tls": False, "retries": [1, 2]}},
+                    },
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_2",
+                        "content": [{"type": "text", "text": "port 8787 listening"}],
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ],
+            },
+        ],
+    }
+    st, hdrs, body = http_json(
+        "POST",
+        f"{GATEWAY}/v1/messages",
+        payload,
+        headers={"X-Session-Id": sess_id},
+    )
+    assert st == 200, f"test_35 failed: {st} {body}"
+    ch = get_header(hdrs, "X-Gateway-Channel-Id")
+    assert ch and ch.startswith("anthropic-"), f"expected anthropic-* channel, got {ch}"
+
+    _, _, stats = http_json("GET", f"{UPSTREAMS[ch]}/__admin/stats")
+    last_req = stats.get("last_request") or {}
+    assert last_req.get("system", [{}])[0].get("cache_control") == {"type": "ephemeral"}, (
+        f"system cache_control lost: {last_req}"
+    )
+    msgs = last_req.get("messages", [])
+    assert len(msgs) == 5, f"expected 5 messages forwarded intact, got {len(msgs)}: {msgs}"
+    assert msgs[1]["content"][0]["type"] == "tool_use" and msgs[1]["content"][0]["id"] == "toolu_1"
+    assert msgs[2]["content"][0]["type"] == "tool_result" and msgs[2]["content"][0]["tool_use_id"] == "toolu_1"
+    nested_call = msgs[3]["content"][1]
+    assert nested_call["type"] == "tool_use" and nested_call["id"] == "toolu_2"
+    assert nested_call["input"]["nested"]["retries"] == [1, 2], f"nested input mutated: {nested_call}"
+    assert msgs[4]["content"][0]["type"] == "tool_result"
+    assert msgs[4]["content"][0].get("cache_control") == {"type": "ephemeral"}
+    return f"channel={ch}, 3-turn nested tool_use/tool_result + cache_control preserved"
+
+
+def test_36_anthropic_multi_cache_control_and_thinking_signature():
+    reset_all()
+    sess_id = f"multi-cc-sig-{int(time.time())}"
+    payload = {
+        "model": "claude-sonnet-4-20250514",
+        "max_tokens": 512,
+        "stream": False,
+        "thinking": {"type": "enabled", "budget_tokens": 2048},
+        "system": [
+            {
+                "type": "text",
+                "text": "System cache breakpoint 1",
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+        "tools": [
+            {
+                "name": "inspect_ir",
+                "description": "Inspect canonical IR",
+                "input_schema": {"type": "object", "properties": {"id": {"type": "string"}}},
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+        "messages": [
+            {"role": "user", "content": "Analyze trace step 1"},
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "thinking",
+                        "thinking": "Deep reasoning about cache breakpoints",
+                        "signature": "sig_ant_multi_9988",
+                    },
+                    {"type": "text", "text": "Intermediate reasoning output"},
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Continue with second user cache breakpoint",
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ],
+            },
+        ],
+    }
+    st, hdrs, body = http_json(
+        "POST",
+        f"{GATEWAY}/v1/messages",
+        payload,
+        headers={"X-Session-Id": sess_id},
+    )
+    assert st == 200, f"test_36 failed: {st} {body}"
+    ch = get_header(hdrs, "X-Gateway-Channel-Id")
+    assert ch and ch.startswith("anthropic-"), f"expected anthropic-* channel, got {ch}"
+
+    _, _, stats = http_json("GET", f"{UPSTREAMS[ch]}/__admin/stats")
+    last_req = stats.get("last_request") or {}
+    assert last_req.get("system", [{}])[0].get("cache_control") == {"type": "ephemeral"}, (
+        f"system cache_control missing: {last_req}"
+    )
+    assert last_req.get("tools", [{}])[0].get("cache_control") == {"type": "ephemeral"}, (
+        f"tool cache_control missing: {last_req}"
+    )
+    user_last_cc = last_req.get("messages", [])[-1].get("content", [{}])[0].get("cache_control")
+    assert user_last_cc == {"type": "ephemeral"}, f"second message cache_control missing: {last_req}"
+    thinking_block = last_req.get("messages", [])[1].get("content", [{}])[0]
+    assert thinking_block.get("type") == "thinking" and thinking_block.get("signature") == "sig_ant_multi_9988", (
+        f"thinking.signature lost: {thinking_block}"
+    )
+    assert (last_req.get("thinking") or {}).get("budget_tokens") == 2048
+    return f"channel={ch}, multi-breakpoint cache_control + thinking.signature='sig_ant_multi_9988' intact"
+
+
+def test_37_openai_responses_stateful_continuation():
+    reset_all()
+    sess_id = f"resp-stateful-{int(time.time())}"
+    payload = {
+        "model": "gpt-5-codex",
+        "stream": False,
+        "instructions": "You are a strict Responses API agent.",
+        "reasoning": {"effort": "high"},
+        "tools": [
+            {
+                "type": "function",
+                "name": "run_check",
+                "description": "Run gateway diagnostic check",
+                "strict": True,
+                "parameters": {
+                    "type": "object",
+                    "properties": {"target": {"type": "string"}},
+                    "required": ["target"],
+                    "additionalProperties": False,
+                },
+            }
+        ],
+        "input": [
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Run diagnostic on gateway"}],
+            },
+            {
+                "type": "function_call",
+                "call_id": "fc_resp_1",
+                "name": "run_check",
+                "arguments": '{"target":"gateway"}',
+            },
+            {
+                "type": "function_call_output",
+                "call_id": "fc_resp_1",
+                "output": '{"ok":true}',
+            },
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Summarize check result"}],
+            },
+        ],
+    }
+    st, _, body = http_json(
+        "POST",
+        f"{GATEWAY}/v1/responses",
+        payload,
+        headers={"X-Session-Id": sess_id},
+    )
+    assert st == 200, f"test_37 failed: {st} {body}"
+    assert body.get("object") == "response" and body.get("status") == "completed"
+
+    _, _, stats = http_json("GET", f"{UPSTREAMS['openai-primary']}/__admin/stats")
+    last_req = stats.get("last_request") or {}
+    assert last_req.get("instructions") == "You are a strict Responses API agent.", (
+        f"instructions missing: {last_req}"
+    )
+    assert (last_req.get("reasoning") or {}).get("effort") == "high", (
+        f"reasoning.effort missing: {last_req}"
+    )
+    assert last_req.get("tools", [{}])[0].get("strict") is True, (
+        f"strict: true missing on Responses tool: {last_req}"
+    )
+    inp = last_req.get("input", [])
+    fc = next((it for it in inp if it.get("type") == "function_call"), None)
+    fco = next((it for it in inp if it.get("type") == "function_call_output"), None)
+    assert fc and fc.get("call_id") == "fc_resp_1" and fc.get("name") == "run_check", (
+        f"function_call missing: {inp}"
+    )
+    assert fco and fco.get("call_id") == "fc_resp_1", f"function_call_output missing: {inp}"
+    return "openai-primary received instructions, function_call, function_call_output, reasoning.effort=high, strict=true"
+
+
+def test_38_multi_protocol_midstream_abort_timing():
+    cases = [
+        (
+            "openai",
+            "/v1/chat/completions",
+            {
+                "model": "gpt-4o",
+                "stream": True,
+                "mock_slow_chunks": 20,
+                "messages": [{"role": "user", "content": "slow stream openai"}],
+            },
+            "openai-primary",
+        ),
+        (
+            "gemini",
+            "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+            {
+                "mock_slow_chunks": 20,
+                "contents": [{"role": "user", "parts": [{"text": "slow stream gemini"}]}],
+            },
+            "gemini-primary",
+        ),
+    ]
+    timings = []
+    for proto, path, payload, upstream_id in cases:
+        reset_all()
+        conn = http.client.HTTPConnection("127.0.0.1", 8787, timeout=10)
+        conn.request(
+            "POST",
+            path,
+            body=json.dumps(payload),
+            headers={"Content-Type": "application/json", "X-Session-Id": f"abort-{proto}"},
+        )
+        resp = conn.getresponse()
+        assert resp.status == 200, f"{proto} stream start failed: {resp.status}"
+        first_bytes = resp.read(128)
+        assert len(first_bytes) > 0, f"{proto} received empty initial stream bytes"
+        t0 = time.monotonic()
+        conn.close()
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.0, f"{proto} TCP abort took {elapsed:.3f}s (>= 1.0s)"
+
+        time.sleep(0.8)
+        _, _, stats = http_json("GET", f"{UPSTREAMS[upstream_id]}/__admin/stats")
+        assert stats["aborted_streams"] >= 1 and stats["completed_streams"] == 0, (
+            f"{proto} abort not propagated to {upstream_id}: {stats}"
+        )
+        timings.append(f"{proto}:{elapsed:.3f}s/aborted={stats['aborted_streams']}")
+
+    return ", ".join(timings) + " (<1.0s TCP abort)"
+
+
+def test_39_four_protocol_cjk_emoji_sse_integrity():
+    reset_all()
+    prompt = "你好世界 🚀 测试中文流式边界 🧩"
+    specs = [
+        (
+            "anthropic",
+            "/v1/messages",
+            {"model": "claude-sonnet-4-20250514", "max_tokens": 128, "stream": True, "messages": [{"role": "user", "content": prompt}]},
+            "中文分片",
+        ),
+        (
+            "openai",
+            "/v1/chat/completions",
+            {"model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": prompt}]},
+            "跨协议中文",
+        ),
+        (
+            "openai_responses",
+            "/v1/responses",
+            {"model": "gpt-5-codex", "stream": True, "input": prompt},
+            "Responses中文",
+        ),
+        (
+            "gemini",
+            "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+            {"contents": [{"role": "user", "parts": [{"text": prompt}]}]},
+            "Gemini中文分片",
+        ),
+    ]
+    for proto, path, payload, marker in specs:
+        conn = http.client.HTTPConnection("127.0.0.1", 8787, timeout=15)
+        conn.request(
+            "POST",
+            path,
+            body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        assert resp.status == 200, f"{proto} SSE failed: {resp.status}"
+        raw_sse = resp.read().decode("utf-8")
+        conn.close()
+        assert "\ufffd" not in raw_sse, f"{proto} SSE contained UTF-8 replacement char: {raw_sse}"
+        assert marker in raw_sse, f"{proto} SSE missing CJK marker '{marker}': {raw_sse[:300]}"
+    return "4/4 protocols (Anthropic, OpenAI, Responses, Gemini) SSE CJK+emoji UTF-8 intact"
+
+
+def test_40_inspector_and_trajectory_wal_after_rapid_fork_replay():
+    reset_all()
+    sess_id = f"wal-rapid-{int(time.time())}-{uuid.uuid4().hex[:4]}"
+    reqs = [
+        ("POST", "/v1/messages", {"model": "claude-sonnet-4-20250514", "stream": False, "messages": [{"role": "user", "content": "WAL step 1"}]}),
+        ("POST", "/v1/chat/completions", {"model": "gpt-4o", "stream": False, "messages": [{"role": "user", "content": "WAL step 2"}]}),
+        ("POST", "/v1/responses", {"model": "gpt-5-codex", "stream": False, "input": "WAL step 3"}),
+        ("POST", "/v1beta/models/gemini-2.5-pro:generateContent", {"contents": [{"role": "user", "parts": [{"text": "WAL step 4"}]}]}),
+    ]
+    step_ids = []
+    req_ids = []
+    for method, path, payload in reqs:
+        st, hdrs, body = http_json(method, f"{GATEWAY}{path}", payload, headers={"X-Session-Id": sess_id})
+        assert st == 200, f"WAL request {path} failed: {st} {body}"
+        sid = get_header(hdrs, "X-Gateway-Step-Id")
+        rid = get_header(hdrs, "X-Gateway-Request-Id")
+        assert sid and rid, f"missing step/request headers on {path}: {hdrs}"
+        step_ids.append(sid)
+        req_ids.append(rid)
+
+    st_f, _, fork_res = http_json("POST", f"{GATEWAY}/api/steps/{step_ids[0]}/fork", {"target_model": "gpt-4o"})
+    assert st_f == 200, f"rapid fork failed: {st_f} {fork_res}"
+    forked_id = fork_res["forked"]["step_id"]
+
+    st_r, _, rep_res = http_json(
+        "POST",
+        f"{GATEWAY}/api/steps/{step_ids[1]}/replay",
+        {"target_model": "claude-sonnet-4-20250514", "override_last_user": "Rapid replay override"},
+    )
+    assert st_r == 200, f"rapid replay failed: {st_r} {rep_res}"
+    replayed_id = rep_res["forked"]["step_id"]
+
+    st_insp, _, insp = http_json("GET", f"{GATEWAY}/api/inspector?limit=20")
+    assert st_insp == 200, f"GET /api/inspector failed: {st_insp} {insp}"
+    insp_ids = {e.get("request_id") for e in insp.get("entries", [])}
+    missing_insp = [rid for rid in req_ids if rid not in insp_ids]
+    assert not missing_insp, f"inspector missing rapid request_ids: {missing_insp}"
+
+    st_steps, _, steps_body = http_json("GET", f"{GATEWAY}/api/sessions/{sess_id}/steps")
+    assert st_steps == 200, f"GET session steps failed: {st_steps} {steps_body}"
+    steps = steps_body.get("steps", [])
+    assert len(steps) == 6, f"expected 6 persisted steps (4 orig + fork + replay), got {len(steps)}"
+    by_id = {s["step_id"]: s for s in steps}
+    assert by_id[forked_id]["parent_step_id"] == step_ids[0]
+    assert by_id[replayed_id]["parent_step_id"] == step_ids[1]
+
+    st_sess, _, sess_body = http_json("GET", f"{GATEWAY}/api/sessions")
+    assert st_sess == 200, f"GET /api/sessions failed: {st_sess} {sess_body}"
+    sess_summary = next((s for s in sess_body.get("sessions", []) if s.get("session_id") == sess_id), None)
+    assert sess_summary is not None, f"session {sess_id} missing from /api/sessions: {sess_body}"
+    assert sess_summary["step_count"] == 6 and sess_summary["fork_count"] == 2, (
+        f"WAL summary mismatch: {sess_summary}"
+    )
+    return f"inspector recorded 4/4 reqs, SQLite WAL persisted 6 steps (fork_count=2) consistently"
+
+
 if __name__ == "__main__":
     tests = [
         ("1. Session Stickiness (no X-Session-Id)", test_1_session_stickiness_without_session_id),
@@ -1889,6 +2289,12 @@ if __name__ == "__main__":
         ("32. v2.1.0 Prometheus /metrics Endpoints (:8787 & :8790)", test_32_prometheus_metrics_endpoints),
         ("33. v2.1.0 Cloud Self-Serve Register & RBAC Enforcement", test_33_cloud_register_and_rbac_enforcement),
         ("34. v2.1.0 Cloud Signed Billing Webhook & Idempotency", test_34_cloud_signed_billing_webhook_idempotency),
+        ("35. v2.1.0 3-Turn Nested Tool-Call Chain (Anthropic)", test_35_nested_tool_call_chain_anthropic),
+        ("36. v2.1.0 Multi-Breakpoint cache_control & Thinking Signature", test_36_anthropic_multi_cache_control_and_thinking_signature),
+        ("37. v2.1.0 OpenAI Responses Stateful Continuation & Strict Tools", test_37_openai_responses_stateful_continuation),
+        ("38. v2.1.0 Multi-Protocol Mid-Stream Ctrl+C Abort Timing", test_38_multi_protocol_midstream_abort_timing),
+        ("39. v2.1.0 4-Protocol CJK + Emoji UTF-8 SSE Integrity", test_39_four_protocol_cjk_emoji_sse_integrity),
+        ("40. v2.1.0 Inspector & Trajectory SQLite WAL Consistency", test_40_inspector_and_trajectory_wal_after_rapid_fork_replay),
     ]
     failed = 0
     for name, fn in tests:

@@ -1,18 +1,18 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Edge-Cloud Hybrid Microkernel AI Gateway with KV-cache pinning and live traffic inspector",
   "homepage": "https://github.com/yangdw2024/LoomGate",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/yangdw2024/LoomGate/releases/download/v2.0.0/LoomGate_2.0.0_x64-setup.exe",
-      "hash": "e0b59d5714c2099d2329a02f0a0102a77ab7aa5243d7956be0f9c205883f1f77"
+      "url": "https://github.com/yangdw2024/LoomGate/releases/download/v2.1.0/LoomGate_2.1.0_x64-setup.exe",
+      "hash": "bab6443e8acdcf07b6d3db2a0950ac2b179cea6285c320c86164dcaf853b3df4"
     }
   },
   "installer": {
     "script": [
-      "Start-Process -Wait -FilePath \"$dir\\LoomGate_2.0.0_x64-setup.exe\" -ArgumentList '/S', \"/D=$dir\"",
-      "Remove-Item \"$dir\\LoomGate_2.0.0_x64-setup.exe\" -Force"
+      "Start-Process -Wait -FilePath \"$dir\\LoomGate_2.1.0_x64-setup.exe\" -ArgumentList '/S', \"/D=$dir\"",
+      "Remove-Item \"$dir\\LoomGate_2.1.0_x64-setup.exe\" -Force"
     ]
   },
   "uninstaller": {

@@ -1,0 +1,6 @@
+# Keep GitHub Linguist focused on LoomGate's Rust/TypeScript Tier-1 core
+tests/** linguist-vendored
+scripts/** linguist-vendored
+packaging/** linguist-vendored
+plugins/** linguist-vendored
+docs/** linguist-documentation
