@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this software in your research, please cite it as below."
+type: software
+title: "LoomGate"
+version: "2.1.0"
+date-released: "2026-12-07"
+license: "MIT"
+repository-code: "https://github.com/yangdw2024/LoomGate"
+url: "https://github.com/yangdw2024/LoomGate"
+authors:
+  - family-names: "Yang"
+    given-names: "dw"
+    orcid: "https://orcid.org/0009-0006-6247-4924"
+abstract: "Local-first Rust/Tauri AI gateway for Claude Code, Codex & Gemini CLI: lossless 3-protocol IR, prefix-cache sticky routing, Ctrl+C stop-loss & SQLite diff."
+keywords:
+  - "ai-gateway"
+  - "claude-code"
+  - "codex-cli"
+  - "gemini-cli"
+  - "llm-proxy"
+  - "mcp"
+  - "rust"
+  - "tauri"
