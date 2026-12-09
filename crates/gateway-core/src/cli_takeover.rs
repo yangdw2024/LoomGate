@@ -387,7 +387,7 @@ pub struct CliTakeoverManager {
 
 impl CliTakeoverManager {
     pub fn new(gateway_url: impl Into<String>) -> Result<Self, TakeoverError> {
-        let home_dir = dirs::home_dir().ok_or(TakeoverError::NoHomeDir)?;
+        let home_dir = std::env::var("LOOMGATE_CLIENT_HOME").or_else(|_| std::env::var("GATEWAY_CLIENT_HOME")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(PathBuf::from).or_else(dirs::home_dir).ok_or(TakeoverError::NoHomeDir)?;
         let mut extra = Vec::new();
         if let Ok(p) = std::env::var("LOOMGATE_CLIENT_PROFILES") {
             if !p.trim().is_empty() {

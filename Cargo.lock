@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "cloud-control-plane"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "argon2",
  "axum",
@@ -1033,7 +1033,7 @@ dependencies = [
 
 [[package]]
 name = "edge-gateway-desktop"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "axum",
  "gateway-core",
@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "gateway-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1315,7 +1315,7 @@ dependencies = [
 
 [[package]]
 name = "gateway-daemon"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "axum",
  "bytes",

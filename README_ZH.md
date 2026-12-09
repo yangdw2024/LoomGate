@@ -28,7 +28,7 @@
 
 ## 为什么选择 LoomGate？（对比直连与普通代理）
 
-| 核心能力 | 直连模型厂商 | 普通中转/代理（LiteLLM / One-API） | **LoomGate (`v2.1.0`)** |
+| 核心能力 | 直连模型厂商 | 普通中转/代理（LiteLLM / One-API） | **LoomGate (`v2.1.1`)** |
 |---|:---:|:---:|:---:|
 | **四协议保真架构**（Anthropic / OpenAI Chat / `Responses /v1/responses` / Gemini） | 仅单厂商 | 易丢弃 `cache_control`、`thinking/signature`、`thought_signature`、`reasoning.effort` 或 `strict` 工具 Schema | **同协议字段透传 + 显式跨协议 Canonical IR 映射与侧车 `SignatureCache` 回填**（[协议矩阵](docs/PROTOCOL_FIDELITY.md)） |
 | **Prompt Caching 前缀亲和路由** | 绑定单 Key | 轮询/随机分发导致多渠道 KV 缓存反复失效 | **Turn-1 稳定前缀指纹 + 粘滞 P2C 路由** + 内置 `loomgate bench` A/B 压测（[实测报告](docs/BENCHMARKS.md)） |
@@ -73,10 +73,10 @@ LoomGate 将仓库明确划分为 **Tier-1 主线**（90% 工程精力聚焦编�
     ```powershell
     winget install --manifest ./packaging/winget/yangdw2024.LoomGate.yaml
     ```
-- **桌面端安装包** — 前往 **[GitHub Releases (`v2.1.0`)](https://github.com/yangdw2024/LoomGate/releases/tag/v2.1.0)** 下载：
-  - **Windows**：`LoomGate_2.1.0_x64-setup.exe`（NSIS）或 `LoomGate_2.1.0_x64_en-US.msi`（MSI）
-  - **macOS (Apple Silicon)**：`LoomGate_2.1.0_aarch64.dmg`
-  - **Linux**：`LoomGate_2.1.0_amd64.AppImage`、`LoomGate_2.1.0_amd64.deb` 或 `LoomGate-2.1.0-1.x86_64.rpm`
+- **桌面端安装包** — 前往 **[GitHub Releases (`v2.1.1`)](https://github.com/yangdw2024/LoomGate/releases/tag/v2.1.1)** 下载：
+  - **Windows**：`LoomGate_2.1.1_x64-setup.exe`（NSIS）或 `LoomGate_2.1.1_x64_en-US.msi`（MSI）
+  - **macOS (Apple Silicon)**：`LoomGate_2.1.1_aarch64.dmg`
+  - **Linux**：`LoomGate_2.1.1_amd64.AppImage`、`LoomGate_2.1.1_amd64.deb` 或 `LoomGate-2.1.1-1.x86_64.rpm`
 - **Docker Compose（网关 + Web 管理后台 + Mobile/Tailscale 控制台 `http://localhost:8787`）**：
   ```bash
   git clone https://github.com/yangdw2024/LoomGate.git
@@ -153,7 +153,7 @@ npx loomgate diff-export <orig_step_id> <fork_step_id>
 
 ## 可复现验证与省费实测（Benchmark / Cache Hit Proof）
 
-LoomGate `v2.1.0` 已通过 **40/40** 端到端契约测试（`tests/conformance_suite.py`）、**48 项 4×4 跨协议矩阵测试**（`tests/test_protocol_matrix.py`）、可复现的真实上游验证脚本（`tests/live_upstream_conformance.py`）、**54** 项 Rust 单元测试与 **8/8** `dsh-loomgate` 插件测试。本机实测延迟开销（`+0.268 ms` p50 / `13.3 MB` RSS / 10 轮 `81.0%` KV Cache 命中率）与复现脚本见 **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**，协议透传与跨协议映射边界见 **[docs/PROTOCOL_FIDELITY.md](docs/PROTOCOL_FIDELITY.md)**：
+LoomGate `v2.1.1` 已通过 **40/40** 端到端契约测试（`tests/conformance_suite.py`）、**48 项 4×4 跨协议矩阵测试**（`tests/test_protocol_matrix.py`）、可复现的真实上游验证脚本（`tests/live_upstream_conformance.py`）、**54** 项 Rust 单元测试与 **8/8** `dsh-loomgate` 插件测试。本机实测延迟开销（`+0.268 ms` p50 / `13.3 MB` RSS / 10 轮 `81.0%` KV Cache 命中率）与复现脚本见 **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**，协议透传与跨协议映射边界见 **[docs/PROTOCOL_FIDELITY.md](docs/PROTOCOL_FIDELITY.md)**：
 
 1. **40/40 全量契约与 48 项跨协议矩阵测试（本地 Mock 四渠道集群）**：
    ```bash
@@ -186,7 +186,7 @@ LoomGate `v2.1.0` 已通过 **40/40** 端到端契约测试（`tests/conformance
 
 - **跨协议保真边界**：同协议链路直接透传厂商原生字段；跨协议转换（如 Anthropic ↔ OpenAI ↔ Gemini）基于显式 Canonical IR 映射，目标协议不存在的厂商专有扩展字段不会凭空合成，详见 [`docs/PROTOCOL_FIDELITY.md`](docs/PROTOCOL_FIDELITY.md)。
 - **上游缓存计数可见性**：实际 KV-cache 省费取决于上游厂商是否支持前缀缓存并在响应中返回 `cache_read_input_tokens` / `cached_tokens`；若第三方中继剥离了缓存计数，即使粘滞路由命中，指标也会显示为 `0`。
-- **`v2.1.0` CLI 子命令范围**：原子接管与还原目前通过 **LoomGate Studio** 与 `POST /api/clients/:id/takeover|restore` 提供；`npx loomgate bench` 当前支持 `--protocol anthropic|openai|responses`（Gemini CLI 链路请使用 `loomgate inspector` 与 `loomgate savings` 校验）。
+- **`v2.1.1` CLI 子命令范围**：原子接管与还原目前通过 **LoomGate Studio** 与 `POST /api/clients/:id/takeover|restore` 提供；`npx loomgate bench` 当前支持 `--protocol anthropic|openai|responses`（Gemini CLI 链路请使用 `loomgate inspector` 与 `loomgate savings` 校验）。
 - **Reference Scope 冻结说明**：`cloud-control-plane`（PostgreSQL/Redis/ClickHouse）与 Ed25519 离线授权已作为参考实现冻结，单机开发者使用 Tier-1 主线能力无需部署任何外部数据库。
 
 ---

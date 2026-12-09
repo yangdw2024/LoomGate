@@ -3,7 +3,7 @@ use crate::license::LicenseStatus;
 use crate::trajectory::SavingsSummary;
 use std::fmt::Write;
 
-const LOOMGATE_INFO_VERSION: &str = "2.1.0";
+const LOOMGATE_INFO_VERSION: &str = "2.1.1";
 
 #[derive(Debug, Clone)]
 pub struct PrometheusMetricsSnapshot<'a> {
@@ -263,7 +263,7 @@ mod tests {
 
         let expected_lines = [
             "# TYPE loomgate_info gauge",
-            "loomgate_info{version=\"2.1.0\",route_mode=\"stage_aware\"} 1",
+            "loomgate_info{version=\"2.1.1\",route_mode=\"stage_aware\"} 1",
             "loomgate_kill_switch_active 1",
             "loomgate_channels_total 4",
             "loomgate_channels_healthy 3",

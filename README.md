@@ -29,7 +29,7 @@ Ordinary API proxies break coding agents in subtle, expensive ways: round-robin 
 
 ## Why LoomGate vs. Ordinary Proxies
 
-| Capability | Direct to Provider | Ordinary Proxy (LiteLLM / One-API) | **LoomGate (`v2.1.0`)** |
+| Capability | Direct to Provider | Ordinary Proxy (LiteLLM / One-API) | **LoomGate (`v2.1.1`)** |
 |---|:---:|:---:|:---:|
 | **4-Protocol Fidelity** (`Anthropic` / `OpenAI Chat` / `Responses /v1/responses` / `Gemini`) | Single vendor only | Often drops `cache_control`, `thinking/signature`, `thought_signature`, `reasoning.effort`, or `strict` tools | **Same-protocol field passthrough + explicit cross-protocol Canonical IR mapping with sidecar `SignatureCache` restoration** ([details](docs/PROTOCOL_FIDELITY.md)) |
 | **Prompt-Cache Prefix Affinity** | Tied to 1 key/account | Round-robin / random routing invalidates KV cache across channels | **Turn-1-stable Prefix-Cache Sticky + P2C Router** + built-in `loomgate bench` A/B proof ([benchmarks](docs/BENCHMARKS.md)) |
@@ -106,10 +106,10 @@ Pick your preferred runtime (all run the same `gateway-core` microkernel):
     ```powershell
     winget install --manifest ./packaging/winget/yangdw2024.LoomGate.yaml
     ```
-- **Desktop Installers** — Download from **[GitHub Releases (`v2.1.0`)](https://github.com/yangdw2024/LoomGate/releases/tag/v2.1.0)**:
-  - **Windows**: `LoomGate_2.1.0_x64-setup.exe` (NSIS) or `LoomGate_2.1.0_x64_en-US.msi` (MSI)
-  - **macOS (Apple Silicon)**: `LoomGate_2.1.0_aarch64.dmg`
-  - **Linux**: `LoomGate_2.1.0_amd64.AppImage`, `LoomGate_2.1.0_amd64.deb`, or `LoomGate-2.1.0-1.x86_64.rpm`
+- **Desktop Installers** — Download from **[GitHub Releases (`v2.1.1`)](https://github.com/yangdw2024/LoomGate/releases/tag/v2.1.1)**:
+  - **Windows**: `LoomGate_2.1.1_x64-setup.exe` (NSIS) or `LoomGate_2.1.1_x64_en-US.msi` (MSI)
+  - **macOS (Apple Silicon)**: `LoomGate_2.1.1_aarch64.dmg`
+  - **Linux**: `LoomGate_2.1.1_amd64.AppImage`, `LoomGate_2.1.1_amd64.deb`, or `LoomGate-2.1.1-1.x86_64.rpm`
 - **Docker Compose (Gateway + Web Console + Mobile/Tailscale Cockpit at `http://localhost:8787`)**:
   ```bash
   git clone https://github.com/yangdw2024/LoomGate.git
@@ -187,7 +187,7 @@ npx loomgate diff-export <orig_step_id> <fork_step_id>
 
 ## Benchmark & Cache Hit Proof (Reproducible Verification)
 
-LoomGate `v2.1.0` is verified by **40/40** end-to-end conformance checks (`tests/conformance_suite.py`), a **48-case 4×4 protocol matrix** (`tests/test_protocol_matrix.py`), a reproducible live-upstream runner (`tests/live_upstream_conformance.py`), **54** Rust workspace unit tests, and **8/8** `dsh-loomgate` unit tests. See **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** for real measured proxy overhead (`+0.268 ms` p50, `13.3 MB` RSS, `81.0%` 10-turn KV cache hit ratio) and **[docs/PROTOCOL_FIDELITY.md](docs/PROTOCOL_FIDELITY.md)** for the passthrough vs. Canonical IR boundary matrix.
+LoomGate `v2.1.1` is verified by **40/40** end-to-end conformance checks (`tests/conformance_suite.py`), a **48-case 4×4 protocol matrix** (`tests/test_protocol_matrix.py`), a reproducible live-upstream runner (`tests/live_upstream_conformance.py`), **54** Rust workspace unit tests, and **8/8** `dsh-loomgate` unit tests. See **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** for real measured proxy overhead (`+0.268 ms` p50, `13.3 MB` RSS, `81.0%` 10-turn KV cache hit ratio) and **[docs/PROTOCOL_FIDELITY.md](docs/PROTOCOL_FIDELITY.md)** for the passthrough vs. Canonical IR boundary matrix.
 
 ### 1. Automated 40/40 Conformance & 48-Case Protocol Matrix (Local Mock Cluster)
 ```bash
@@ -221,7 +221,7 @@ npx loomgate savings 30
 
 - **Cross-Protocol Fidelity Boundary**: Same-protocol routes pass fields through untouched; cross-protocol translations (e.g., Anthropic ↔ OpenAI ↔ Gemini) use an explicit Canonical IR mapping, meaning vendor-exclusive extensions with no target equivalent are not synthesized. See [`docs/PROTOCOL_FIDELITY.md`](docs/PROTOCOL_FIDELITY.md).
 - **Upstream Cache Telemetry Visibility**: Actual KV-cache savings depend on the upstream provider supporting prefix caching and reporting `cache_read_input_tokens` / `cached_tokens`; third-party relays that strip usage details will show `0` upstream cache read counters despite sticky routing.
-- **CLI Scope in `v2.1.0`**: Atomic client takeover/restore is exposed in **LoomGate Studio** and via `POST /api/clients/:id/takeover|restore`, while `npx loomgate bench` currently benchmarks `--protocol anthropic|openai|responses` (use `loomgate inspector` and `loomgate savings` for Gemini CLI checks).
+- **CLI Scope in `v2.1.1`**: Atomic client takeover/restore is exposed in **LoomGate Studio** and via `POST /api/clients/:id/takeover|restore`, while `npx loomgate bench` currently benchmarks `--protocol anthropic|openai|responses` (use `loomgate inspector` and `loomgate savings` for Gemini CLI checks).
 - **Reference Scope Freeze**: `cloud-control-plane` (PostgreSQL/Redis/ClickHouse) and Ed25519 offline licensing are stabilized as Reference Scope and are optional/unnecessary for single-developer Tier-1 usage.
 
 ---

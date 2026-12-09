@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.1.1] - 2026-12-08
+
+### Security & Hardening
+- Added DNS-rebinding `Host` validation, cross-site `Origin` blocking, and non-loopback `admin_password` startup guard on `gateway-daemon`.
+- Added HTTP/HTTPS scheme and cloud metadata (`169.254.169.254`) SSRF validation on upstream channel `base_url`, `quota_endpoint`, and `control_plane_url`.
+- Added Web Console security headers (`Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`) and `LOOMGATE_CLIENT_HOME` clean-room isolation.
+- Added `--version` / `--help` CLI flag handling across `gateway-daemon`, `cloud-control-plane`, and `loomgate` CLI.
+
 All notable changes to **LoomGate** are documented in this file.
 
 ## [2.1.0] - 2026-11-29

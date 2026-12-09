@@ -1492,7 +1492,7 @@ def test_27_team_daily_budget_circuit_breaker_reject_and_downgrade():
 def test_28_cloud_control_plane_v130_storage_health_and_privacy_gate():
     st_h, _, health = http_json("GET", f"{CLOUD_CONTROL_PLANE}/healthz")
     assert st_h == 200, f"cloud healthz failed: {st_h} {health}"
-    assert health.get("version") == "2.1.0", f"expected cloud version 2.1.0: {health}"
+    assert health.get("version") == "2.1.1", f"expected cloud version 2.1.1: {health}"
     assert "storage_mode" in health and "clickhouse_enabled" in health
 
     st_cp, _, cp_login = http_json(
@@ -2285,16 +2285,16 @@ if __name__ == "__main__":
         ("28. v1.3.0 Cloud Storage Health & Raw-Prompt Privacy Rejection", test_28_cloud_control_plane_v130_storage_health_and_privacy_gate),
         ("29. v2.0.0 Emergency Kill-Switch Pause & Resume", test_29_emergency_kill_switch_pause_and_resume),
         ("30. v2.0.0 DSH LoomGate Plugin E2E", test_30_dsh_loomgate_plugin_e2e),
-        ("31. v2.1.0 Ed25519 Commercial License Activation", test_31_ed25519_commercial_license_activation),
-        ("32. v2.1.0 Prometheus /metrics Endpoints (:8787 & :8790)", test_32_prometheus_metrics_endpoints),
-        ("33. v2.1.0 Cloud Self-Serve Register & RBAC Enforcement", test_33_cloud_register_and_rbac_enforcement),
-        ("34. v2.1.0 Cloud Signed Billing Webhook & Idempotency", test_34_cloud_signed_billing_webhook_idempotency),
-        ("35. v2.1.0 3-Turn Nested Tool-Call Chain (Anthropic)", test_35_nested_tool_call_chain_anthropic),
-        ("36. v2.1.0 Multi-Breakpoint cache_control & Thinking Signature", test_36_anthropic_multi_cache_control_and_thinking_signature),
-        ("37. v2.1.0 OpenAI Responses Stateful Continuation & Strict Tools", test_37_openai_responses_stateful_continuation),
-        ("38. v2.1.0 Multi-Protocol Mid-Stream Ctrl+C Abort Timing", test_38_multi_protocol_midstream_abort_timing),
-        ("39. v2.1.0 4-Protocol CJK + Emoji UTF-8 SSE Integrity", test_39_four_protocol_cjk_emoji_sse_integrity),
-        ("40. v2.1.0 Inspector & Trajectory SQLite WAL Consistency", test_40_inspector_and_trajectory_wal_after_rapid_fork_replay),
+        ("31. v2.1.1 Ed25519 Commercial License Activation", test_31_ed25519_commercial_license_activation),
+        ("32. v2.1.1 Prometheus /metrics Endpoints (:8787 & :8790)", test_32_prometheus_metrics_endpoints),
+        ("33. v2.1.1 Cloud Self-Serve Register & RBAC Enforcement", test_33_cloud_register_and_rbac_enforcement),
+        ("34. v2.1.1 Cloud Signed Billing Webhook & Idempotency", test_34_cloud_signed_billing_webhook_idempotency),
+        ("35. v2.1.1 3-Turn Nested Tool-Call Chain (Anthropic)", test_35_nested_tool_call_chain_anthropic),
+        ("36. v2.1.1 Multi-Breakpoint cache_control & Thinking Signature", test_36_anthropic_multi_cache_control_and_thinking_signature),
+        ("37. v2.1.1 OpenAI Responses Stateful Continuation & Strict Tools", test_37_openai_responses_stateful_continuation),
+        ("38. v2.1.1 Multi-Protocol Mid-Stream Ctrl+C Abort Timing", test_38_multi_protocol_midstream_abort_timing),
+        ("39. v2.1.1 4-Protocol CJK + Emoji UTF-8 SSE Integrity", test_39_four_protocol_cjk_emoji_sse_integrity),
+        ("40. v2.1.1 Inspector & Trajectory SQLite WAL Consistency", test_40_inspector_and_trajectory_wal_after_rapid_fork_replay),
     ]
     failed = 0
     for name, fn in tests:

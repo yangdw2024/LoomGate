@@ -288,6 +288,35 @@ fn default_channel_enabled() -> bool {
 
 /// Normalizes an upstream `base_url` by trimming whitespace/slashes and stripping redundant
 /// trailing `/v1` or `/v1beta` segments so downstream endpoint joining never produces `/v1/v1/...`.
+pub fn validate_http_endpoint_url(label: &str, raw: &str) -> Result<(), ConfigError> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else {
+        return Err(ConfigError::Validation(format!("{label} must use http:// or https:// scheme")));
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        match host_port.find(']') {
+            Some(idx) => &host_port[1..idx],
+            None => return Err(ConfigError::Validation(format!("{label} has malformed IPv6 host"))),
+        }
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err(ConfigError::Validation(format!("{label} host cannot be empty")));
+    }
+    if matches!(host, "169.254.169.254" | "metadata.google.internal" | "100.100.100.200" | "fd00:ec2::254") {
+        return Err(ConfigError::Validation(format!("{label} targets blocked cloud metadata host '{host}'")));
+    }
+    Ok(())
+}
+
 pub fn normalize_base_url(url: &str) -> String {
     let mut s = url.trim().trim_end_matches('/').to_string();
     loop {
@@ -476,5 +505,12 @@ models = ["gpt-4o-mini"]
         assert_eq!(reloaded.server.effective_admin_password().as_deref(), Some("lg_admin"));
         assert_eq!(reloaded.channels[0].proxy_url.as_deref(), Some("socks5h://127.0.0.1:1080"));
         let _ = std::fs::remove_file(&tmp);
+    }
+    #[test]
+    fn rejects_non_http_and_cloud_metadata_ssrf_urls() {
+        assert!(validate_http_endpoint_url("base_url", "file:///etc/passwd").is_err());
+        assert!(validate_http_endpoint_url("base_url", "http://169.254.169.254/latest/meta-data").is_err());
+        assert!(validate_http_endpoint_url("base_url", "http://metadata.google.internal/computeMetadata").is_err());
+        assert!(validate_http_endpoint_url("base_url", "http://127.0.0.1:11434").is_ok());
     }
 }

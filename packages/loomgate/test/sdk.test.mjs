@@ -173,7 +173,7 @@ test("LoomGateClient interacts with health, channels, 3 protocols, fork & cloud 
           [
             '# HELP loomgate_info LoomGate edge gateway build and routing mode info.',
             '# TYPE loomgate_info gauge',
-            'loomgate_info{version="2.1.0",route_mode="lock"} 1',
+            'loomgate_info{version="2.1.1",route_mode="lock"} 1',
             '# HELP loomgate_requests_total Total inference requests recorded in local trajectory store.',
             '# TYPE loomgate_requests_total counter',
             'loomgate_requests_total 12',
@@ -309,7 +309,7 @@ test("LoomGateClient interacts with health, channels, 3 protocols, fork & cloud 
 
     const promText = await client.metrics();
     assert.equal(typeof promText, "string");
-    assert.ok(promText.includes('loomgate_info{version="2.1.0"'));
+    assert.ok(promText.includes('loomgate_info{version="2.1.1"'));
     assert.ok(promText.includes('loomgate_license_active{tier="team"} 1'));
 
     const licCleared = await client.clearLicense();

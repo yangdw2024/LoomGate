@@ -1,5 +1,5 @@
 # =============================================================================
-# LoomGate v1.0.0 — Multi-Stage Production Dockerfile
+# LoomGate v2.1.1 — Multi-Stage Production Dockerfile
 # Stage 1: Build unified React/Vite Web Console (apps/desktop/dist)
 # Stage 2: Build Rust release binaries (gateway-daemon + cloud-control-plane)
 # Stage 3: Minimal Debian Slim runtime serving 3-protocol Gateway + Web Console

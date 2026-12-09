@@ -136,11 +136,90 @@ fn extract_admin_credential(headers: &HeaderMap) -> Option<&str> {
         .and_then(|s| s.strip_prefix("Bearer "))
 }
 
+fn extract_authority_host(authority: &str) -> Option<String> {
+    let s = authority.trim();
+    if s.is_empty() { return None; }
+    if let Some(rest) = s.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let host = &rest[..end];
+        if host.is_empty() { return None; }
+        let after = &rest[end + 1..];
+        if !after.is_empty() {
+            let port = after.strip_prefix(':')?;
+            port.parse::<u16>().ok()?;
+        }
+        return Some(format!("[{}]", host.to_ascii_lowercase()));
+    }
+    if s.matches(':').count() > 1 { return None; }
+    if let Some((host, port)) = s.split_once(':') {
+        if host.is_empty() || port.parse::<u16>().is_err() { return None; }
+        Some(host.to_ascii_lowercase())
+    } else {
+        Some(s.to_ascii_lowercase())
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
+fn is_bind_addr_loopback(bind_addr: &str) -> bool {
+    extract_authority_host(bind_addr).is_some_and(|h| is_loopback_host(&h))
+}
+
+fn validate_admin_host_and_origin(headers: &HeaderMap, uri_auth: Option<&str>, admin_pw_configured: bool) -> Result<(), (StatusCode, &'static str, &'static str)> {
+    let mut req_host_raw: Option<String> = None;
+    let mut req_host_only: Option<String> = None;
+    if let Some(raw_hv) = headers.get("host") {
+        let raw_str = raw_hv.to_str().map_err(|_| (StatusCode::BAD_REQUEST, "invalid_host_header", "Host header is not valid ASCII"))?;
+        let parsed = extract_authority_host(raw_str).ok_or((StatusCode::BAD_REQUEST, "invalid_host_header", "malformed Host header"))?;
+        req_host_raw = Some(raw_str.trim().to_ascii_lowercase());
+        req_host_only = Some(parsed);
+    } else if let Some(ua) = uri_auth {
+        if let Some(parsed) = extract_authority_host(ua) {
+            req_host_raw = Some(ua.trim().to_ascii_lowercase());
+            req_host_only = Some(parsed);
+        }
+    }
+    if !admin_pw_configured {
+        match req_host_only.as_deref() {
+            Some(h) if is_loopback_host(h) => {}
+            _ => return Err((StatusCode::FORBIDDEN, "dns_rebinding_blocked", "non-loopback Host header rejected in passwordless local mode")),
+        }
+    }
+    if let Some(orig_hv) = headers.get("origin") {
+        let orig_raw = orig_hv.to_str().map_err(|_| (StatusCode::FORBIDDEN, "cross_origin_blocked", "invalid Origin header"))?.trim();
+        let orig_lower = orig_raw.to_ascii_lowercase();
+        if orig_lower == "null" || orig_lower.is_empty() {
+            return Err((StatusCode::FORBIDDEN, "cross_origin_blocked", "null Origin header rejected on admin endpoint"));
+        }
+        let is_tauri = matches!(orig_lower.as_str(), "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost");
+        if !is_tauri {
+            let rest = orig_lower.strip_prefix("http://").or_else(|| orig_lower.strip_prefix("https://")).ok_or((StatusCode::FORBIDDEN, "cross_origin_blocked", "unsupported Origin scheme"))?;
+            let orig_auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+            let orig_host = extract_authority_host(orig_auth).ok_or((StatusCode::FORBIDDEN, "cross_origin_blocked", "malformed Origin authority"))?;
+            let allowed = if !admin_pw_configured {
+                is_loopback_host(&orig_host)
+            } else {
+                is_loopback_host(&orig_host) || req_host_raw.as_deref() == Some(orig_auth) || req_host_only.as_deref() == Some(orig_host.as_str())
+            };
+            if !allowed {
+                return Err((StatusCode::FORBIDDEN, "cross_origin_blocked", "cross-site Origin rejected on admin endpoint"));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn require_admin_auth(
     State(state): State<AppState>,
     req: Request,
     next: Next,
 ) -> Response {
+    let pw_set = state.engine.auth_settings().admin_password.is_some();
+    if let Err((code, etype, msg)) = validate_admin_host_and_origin(req.headers(), req.uri().authority().map(|a| a.as_str()), pw_set) {
+        return (code, Json(json!({ "error": { "type": etype, "message": msg } }))).into_response();
+    }
     if !state
         .engine
         .verify_admin_auth(extract_admin_credential(req.headers()))
@@ -178,18 +257,25 @@ fn parse_cli_args() -> (String, Option<PathBuf>) {
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--web-dist" {
-            if let Some(val) = args.next() {
-                if !val.trim().is_empty() {
-                    web_dist_arg = Some(PathBuf::from(val));
-                }
-            }
+        if arg == "-V" || arg == "--version" {
+            println!("gateway-daemon {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        } else if arg == "-h" || arg == "--help" {
+            println!("gateway-daemon {}\nUsage: gateway-daemon [CONFIG_PATH] [--config <PATH>] [--web-dist <DIR>]", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        } else if arg == "--config" {
+            if let Some(val) = args.next() { if !val.trim().is_empty() { config_arg = Some(val); } }
+        } else if let Some(val) = arg.strip_prefix("--config=") {
+            if !val.trim().is_empty() { config_arg = Some(val.to_string()); }
+        } else if arg == "--web-dist" {
+            if let Some(val) = args.next() { if !val.trim().is_empty() { web_dist_arg = Some(PathBuf::from(val)); } }
         } else if let Some(val) = arg.strip_prefix("--web-dist=") {
-            if !val.trim().is_empty() {
-                web_dist_arg = Some(PathBuf::from(val));
-            }
+            if !val.trim().is_empty() { web_dist_arg = Some(PathBuf::from(val)); }
         } else if !arg.starts_with('-') && config_arg.is_none() {
             config_arg = Some(arg);
+        } else {
+            eprintln!("error: unexpected argument '{}'. Run with --help for usage.", arg);
+            std::process::exit(2);
         }
     }
 
@@ -228,6 +314,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !override_bind.trim().is_empty() {
             config.server.bind_addr = override_bind.trim().to_string();
         }
+    }
+    if let Ok(env_key) = std::env::var("GATEWAY_API_KEY") { if !env_key.trim().is_empty() { config.server.api_key = Some(env_key.trim().to_string()); } }
+    if let Ok(env_pw) = std::env::var("GATEWAY_ADMIN_PASSWORD") { if !env_pw.trim().is_empty() { config.server.admin_password = Some(env_pw.trim().to_string()); } }
+    let allow_unauth_remote = std::env::var("GATEWAY_ALLOW_UNAUTHENTICATED_REMOTE").map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")).unwrap_or(false);
+    if !is_bind_addr_loopback(&config.server.bind_addr) && config.server.effective_admin_password().is_none() && !allow_unauth_remote {
+        eprintln!("Refusing to bind LoomGate admin API to non-loopback address '{}' without admin_password or GATEWAY_ADMIN_PASSWORD.", config.server.bind_addr);
+        std::process::exit(2);
     }
     let bind_addr = config.server.bind_addr.clone();
     let gateway_url = format!("http://{}", bind_addr);
@@ -303,7 +396,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         bind_addr = %bind_addr,
         db = %db_path,
         web_dist = ?web_dist,
-        "LoomGate local daemon listening (v2.1.0)"
+        "LoomGate local daemon listening"
     );
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -314,7 +407,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "version": "2.1.0",
+        "version": env!("CARGO_PKG_VERSION"),
         "kernel": "gateway-core",
         "bind_addr": state.bind_addr,
         "route_mode": match state.engine.active_route_mode() {
@@ -1070,6 +1163,10 @@ async fn serve_web_dist(State(state): State<AppState>, uri: Uri) -> Response {
                 .status(StatusCode::OK)
                 .header("content-type", mime)
                 .header("cache-control", "no-cache")
+                .header("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+                .header("x-content-type-options", "nosniff")
+                .header("x-frame-options", "DENY")
+                .header("referrer-policy", "no-referrer")
                 .body(Body::from(bytes))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
@@ -1100,5 +1197,22 @@ mod tests {
         assert_eq!(guess_mime_type(&js), "application/javascript; charset=utf-8");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn host_and_origin_guard_blocks_rebinding_and_csrf() {
+        let mut h = HeaderMap::new();
+        h.insert("host", HeaderValue::from_static("["));
+        assert_eq!(validate_admin_host_and_origin(&h, None, false).unwrap_err().0, StatusCode::BAD_REQUEST);
+        let mut h2 = HeaderMap::new();
+        h2.insert("host", HeaderValue::from_static("evil.rebind:8787"));
+        assert_eq!(validate_admin_host_and_origin(&h2, None, false).unwrap_err().0, StatusCode::FORBIDDEN);
+        let mut h3 = HeaderMap::new();
+        h3.insert("host", HeaderValue::from_static("127.0.0.1:8787"));
+        h3.insert("origin", HeaderValue::from_static("https://evil.example"));
+        assert_eq!(validate_admin_host_and_origin(&h3, None, false).unwrap_err().0, StatusCode::FORBIDDEN);
+        let mut h4 = HeaderMap::new();
+        h4.insert("host", HeaderValue::from_static("127.0.0.1:8787"));
+        h4.insert("origin", HeaderValue::from_static("tauri://localhost"));
+        assert!(validate_admin_host_and_origin(&h4, None, false).is_ok());
     }
 }

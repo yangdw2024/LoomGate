@@ -443,6 +443,10 @@ impl GatewayEngine {
                 "channel base_url cannot be empty".into(),
             )));
         }
+        crate::config::validate_http_endpoint_url("channel base_url", &cfg.base_url).map_err(GatewayError::Config)?;
+        if let Some(ref q) = cfg.quota_endpoint {
+            crate::config::validate_http_endpoint_url("channel quota_endpoint", q).map_err(GatewayError::Config)?;
+        }
         let snap = self.router.upsert_channel(cfg);
         self.persist_local_config()?;
         Ok(snap)
@@ -519,6 +523,9 @@ impl GatewayEngine {
     /// Probes an upstream channel's reachability, latency (ms), and optional `quota_endpoint`.
     pub async fn test_channel_connection(&self, mut cfg: ChannelConfig) -> ChannelTestResult {
         cfg.normalize();
+        if let Err(e) = crate::config::validate_http_endpoint_url("channel base_url", &cfg.base_url).and_then(|()| match cfg.quota_endpoint.as_deref() { Some(q) => crate::config::validate_http_endpoint_url("channel quota_endpoint", q), None => Ok(()) }) {
+            return ChannelTestResult { ok: false, channel_id: cfg.id, status_code: None, latency_ms: 0, endpoint: cfg.base_url, message: e.to_string(), quota_info: None };
+        }
         let probe_url = match cfg.protocol {
             UpstreamProtocol::Gemini => format!("{}/v1beta/models", cfg.base_url),
             UpstreamProtocol::Anthropic
@@ -686,6 +693,7 @@ impl GatewayEngine {
         email: &str,
         password: &str,
     ) -> Result<CloudSessionStatus, String> {
+        crate::config::validate_http_endpoint_url("control_plane_url", control_plane_url).map_err(|e| e.to_string())?;
         let (_status, channels) = self
             .cloud
             .login_and_bootstrap(control_plane_url, email, password)
@@ -1917,7 +1925,7 @@ mod tests {
         assert!(cleared.error.is_none());
 
         let prom = engine.render_prometheus_metrics();
-        assert!(prom.contains(r#"loomgate_info{version="2.1.0",route_mode="lock"} 1"#));
+        assert!(prom.contains(r#"loomgate_info{version="2.1.1",route_mode="lock"} 1"#));
         assert!(prom.contains(r#"loomgate_license_active{tier="community"} 0"#));
         assert!(prom.contains("loomgate_kill_switch_active 0"));
     }

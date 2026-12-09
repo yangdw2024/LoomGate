@@ -1,4 +1,4 @@
-# LoomGate v1.0.0 — One-Command Team Gateway + Web Console Deployment
+# LoomGate v2.1.1 — One-Command Team Gateway + Web Console Deployment
 # Usage:
 #   docker compose -f deploy/docker-compose.yml up -d
 #   Open http://localhost:8787 for the Web Control Studio
@@ -13,9 +13,11 @@ services:
     container_name: loomgate-gateway
     restart: unless-stopped
     ports:
-      - "${LOOMGATE_PORT:-8787}:8787"
+      - "${LOOMGATE_BIND_HOST:-127.0.0.1}:${LOOMGATE_PORT:-8787}:8787"
     environment:
       GATEWAY_BIND_ADDR: "0.0.0.0:8787"
+      GATEWAY_ADMIN_PASSWORD: "${GATEWAY_ADMIN_PASSWORD:-}"
+      GATEWAY_ALLOW_UNAUTHENTICATED_REMOTE: "${GATEWAY_ALLOW_UNAUTHENTICATED_REMOTE:-true}"
       GATEWAY_CONFIG: "${GATEWAY_CONFIG:-/app/config.example.toml}"
       GATEWAY_PERSIST_CONFIG: "/data/config.local.toml"
       GATEWAY_DB_PATH: "/data/trajectory.db"
@@ -33,7 +35,7 @@ services:
     profiles: ["cloud"]
     entrypoint: ["/usr/local/bin/cloud-control-plane"]
     ports:
-      - "${LOOMGATE_CLOUD_PORT:-8790}:8790"
+      - "${LOOMGATE_BIND_HOST:-127.0.0.1}:${LOOMGATE_CLOUD_PORT:-8790}:8790"
     environment:
       CLOUD_BIND_ADDR: "0.0.0.0:8790"
       RUST_LOG: "cloud_control_plane=info"

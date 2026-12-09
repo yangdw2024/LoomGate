@@ -1,7 +1,7 @@
 {
   "id": "dsh-loomgate",
   "name": "LoomGate AI Gateway",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Control and observe a local LoomGate AI Gateway daemon directly from DeepSeek Harness.",
   "entry": "src/index.mjs",
   "runtime": "node-esm",

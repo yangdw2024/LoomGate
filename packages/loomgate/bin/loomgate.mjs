@@ -1,8 +1,10 @@
 #!/usr/bin/env node
+import fs from "node:fs";
 import { LoomGateClient } from "../dist/index.js";
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 function usage() {
-  console.log(`LoomGate CLI v2.1.0 — Edge-Cloud Hybrid Microkernel AI Gateway
+  console.log(`LoomGate CLI v${PKG_VERSION} — Edge-Cloud Hybrid Microkernel AI Gateway
 
 Usage:
   loomgate status                                Show health, channels, middleware & cloud status
@@ -33,6 +35,10 @@ Environment:
 
 async function main() {
   const args = process.argv.slice(2);
+  if (args[0] === "-v" || args[0] === "-V" || args[0] === "--version") {
+    console.log(`loomgate v${PKG_VERSION}`);
+    process.exit(0);
+  }
   if (args.length === 0 || args[0] === "-h" || args[0] === "--help") {
     usage();
     process.exit(0);
