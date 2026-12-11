@@ -14,7 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 axum.workspace = true
-gateway-core = { path = "../../../crates/gateway-core" }
+gateway-core = { package = "loomgate-core", path = "../../../crates/gateway-core", version = "2.1.1" }
 http.workspace = true
 serde.workspace = true
 serde_json.workspace = true

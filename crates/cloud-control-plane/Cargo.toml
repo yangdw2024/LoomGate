@@ -3,6 +3,8 @@ name = "cloud-control-plane"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository = "https://github.com/yangdw2024/LoomGate"
+homepage = "https://yangdw2024.github.io/LoomGate/"
 description = "LoomGate Stage 3 Cloud Control Plane: Team Pool Governance, Two-Phase Atomic Reserve/Settle Billing (Redis Lua spec), and ClickHouse Desensitized Telemetry."
 
 [dependencies]
@@ -11,7 +13,7 @@ axum.workspace = true
 base64.workspace = true
 dashmap.workspace = true
 hmac.workspace = true
-gateway-core = { path = "../gateway-core" }
+gateway-core = { package = "loomgate-core", path = "../gateway-core", version = "2.1.1" }
 redis = { version = "0.27", features = ["tokio-comp"] }
 reqwest.workspace = true
 serde.workspace = true

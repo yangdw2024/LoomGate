@@ -492,8 +492,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "dashmap",
- "gateway-core",
  "hmac 0.12.1",
+ "loomgate-core",
  "redis",
  "reqwest 0.12.28",
  "serde",
@@ -1036,8 +1036,8 @@ name = "edge-gateway-desktop"
 version = "2.1.1"
 dependencies = [
  "axum",
- "gateway-core",
  "http",
+ "loomgate-core",
  "serde",
  "serde_json",
  "tauri",
@@ -1287,41 +1287,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "gateway-core"
-version = "2.1.1"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "dashmap",
- "dirs 5.0.1",
- "ed25519-dalek",
- "futures-core",
- "futures-util",
- "http",
- "rand 0.8.8",
- "reqwest 0.12.28",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 1.0.69",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "toml 0.8.23",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "gateway-daemon"
 version = "2.1.1"
 dependencies = [
  "axum",
  "bytes",
  "futures-util",
- "gateway-core",
  "http",
+ "loomgate-core",
  "serde",
  "serde_json",
  "tokio",
@@ -2359,6 +2332,33 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "loomgate-core"
+version = "2.1.1"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "dashmap",
+ "dirs 5.0.1",
+ "ed25519-dalek",
+ "futures-core",
+ "futures-util",
+ "http",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "toml 0.8.23",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "lru-slab"
